@@ -88,6 +88,10 @@ class DocumentRecord:
     parser: str
     analysis_model: str
     schema_version: int
+    # A new document that goes straight into the hidden documents; an existing one keeps its side.
+    hidden: bool = False
+    # Its text layer's fingerprint, to tell the same PDF saved again (core/copies.py); None without text.
+    text_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)

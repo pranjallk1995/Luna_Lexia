@@ -45,12 +45,44 @@ class LexiaHTTPRoutes:
         service: LexiaService,
         branding: ServerBranding,
         api_token: str,
+        companion_token: str = "",
     ) -> None:
         self.server = server
         self.service = service
         self.branding = branding
         self.authenticator = APIAuthenticator(api_token)
+        self.companion = APIAuthenticator(companion_token) if companion_token else None
         self._register()
+        self._register_companion_documents()
+
+    def _register_companion_documents(self) -> None:
+        """Let Luna Socia add a document the owner sent in its chat, hidden unless asked otherwise.
+
+        The body is {"content_base64": ..., "name": optional, "hidden": true by default}. The same
+        document already on that side (the same file, or the same PDF saved again) comes back as
+        "duplicate". A hidden one is answered with its name, title and type only, never a link.
+        """
+        visible = self.service.visible
+
+        async def add(request: Request):
+            if self.companion is None:
+                return JSONResponse(
+                    {"error": "Companion uploads are off; set LUNALEXIA_COMPANION_TOKEN in Luna Lexia."}, status_code=503
+                )
+            rejection = self.companion.rejection(request)
+            if rejection is not None:
+                return rejection
+            payload = await self.payload(request)
+            encoded = payload.get("content_base64")
+            if not isinstance(encoded, str) or not encoded:
+                raise ValueError("Send the document as content_base64.")
+            hidden = payload.get("hidden", True)
+            if not isinstance(hidden, bool):
+                raise ValueError("hidden must be true or false.")
+            data = visible.decoder.decode_base64(encoded)
+            return await anyio.to_thread.run_sync(visible.add_from_companion, payload.get("name"), data, hidden)
+
+        self.route("POST", "/api/companion/documents", add, 201, protected=False)
 
     @staticmethod
     def error(error: Exception) -> JSONResponse:

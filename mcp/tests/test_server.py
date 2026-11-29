@@ -395,6 +395,58 @@ class MediaTests(ServerTestCase):
         self.assertEqual((properties["format"], properties["page_count"]), ("JPEG", 1))
 
 
+class CompanionDocumentRouteTests(ServerTestCase):
+    """Luna Socia adds the owner's chat documents: hidden unless asked otherwise, never twice, and never with a link."""
+
+    COMPANION = "c" * 32
+    LINES = ["ACME BANK ACCOUNT STATEMENT FOR MARCH 2026 PREPARED FOR THE ACCOUNT HOLDER",
+             "Opening balance 10,000.00 Credits 52,000.00 Debits 41,500.00 Closing balance 20,500.00",
+             "Every amount is in rupees and this statement was generated electronically, so it needs no signature."]
+
+    def setUp(self) -> None:
+        super().setUp()
+        routes = FastMCP("Luna Lexia companion test", host="0.0.0.0")
+        LexiaHTTPRoutes(routes, self.service, self.branding, TOKEN, self.COMPANION)
+        self.http = TestClient(routes.streamable_http_app()).__enter__()
+        self.addCleanup(self.http.__exit__, None, None, None)
+
+    def add(self, data: bytes, token: str | None = None, **body):
+        return self.http.post("/api/companion/documents", json={"content_base64": base64.b64encode(data).decode(), **body},
+                              headers={"Authorization": f"Bearer {token or self.COMPANION}"})
+
+    def test_needs_the_companion_token(self) -> None:
+        self.assertEqual(self.add(minimal_pdf(self.LINES), token="x" * 32).status_code, 401)
+
+    def test_a_document_goes_in_hidden_with_no_link(self) -> None:
+        response = self.add(minimal_pdf(self.LINES), name="statement")
+        body = response.json()
+        self.assertEqual((response.status_code, body["status"]), (201, "created"))
+        self.assertNotIn("public_url", body)
+        self.assertNotIn("document_id", body)
+        self.assertTrue(self.repository.rows[body["name"]]["hidden"])
+
+    def test_the_same_pdf_saved_again_is_not_stored_twice(self) -> None:
+        first = self.add(minimal_pdf(self.LINES)).json()
+        again = self.add(minimal_pdf(self.LINES) + b"\n% downloaded again\n").json()
+        self.assertEqual((again["status"], again["name"], again["how"]), ("duplicate", first["name"], "same text, saved again"))
+        other = self.add(minimal_pdf([*self.LINES[:2], "A different statement for April 2026, with its own figures."])).json()
+        self.assertEqual(other["status"], "created")
+
+    def test_visible_when_asked_and_only_then(self) -> None:
+        body = self.add(minimal_pdf(self.LINES), hidden=False).json()
+        self.assertEqual(body["status"], "created")
+        self.assertFalse(self.repository.rows[body["name"]]["hidden"])
+        self.assertIn("public_url", body)
+        self.assertEqual(self.add(minimal_pdf(self.LINES), hidden="no").status_code, 400)
+
+    def test_check_document_exists_finds_the_same_pdf_saved_again(self) -> None:
+        self.call("upload_document", {"name": "statement.pdf", "content_base64": base64.b64encode(minimal_pdf(self.LINES)).decode()})
+        found = self.call("check_document_exists", {"content_base64": base64.b64encode(minimal_pdf(self.LINES) + b"% again\n").decode()})
+        self.assertTrue(found["exists"])
+        self.assertEqual(found["same"][0]["how"], "same text, saved again")
+        self.assertFalse(self.call("check_document_exists", {"content_base64": pdf_payload("unrelated")})["exists"])
+
+
 class BrandingTests(ServerTestCase):
     def test_icons_and_home_page(self) -> None:
         with self.client() as client:

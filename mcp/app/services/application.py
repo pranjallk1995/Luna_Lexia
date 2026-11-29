@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from app.core import tenancy
 from app.core.config import AppConfig
+from app.core.copies import text_fingerprint
 from app.core.models import (
     DocumentAnalysis,
     DocumentContent,
@@ -179,7 +180,9 @@ class DocumentIndexer:
         """Analyze bytes; return the analysis and the pages it was read from."""
         return self.pipeline.run(data, doc_type)
 
-    def store(self, name: str, data: bytes, analysis: DocumentAnalysis, content: DocumentContent) -> Row:
+    def store(
+        self, name: str, data: bytes, analysis: DocumentAnalysis, content: DocumentContent, hidden: bool = False
+    ) -> Row:
         record = DocumentRecord(
             name=name,
             size_bytes=len(data),
@@ -202,6 +205,8 @@ class DocumentIndexer:
             parser=content.parser,
             analysis_model=self.analyzer.model,
             schema_version=SCHEMA_VERSION,
+            hidden=hidden,
+            text_fingerprint=text_fingerprint(data),
         )
         stored = self.documents.upsert(record, self.urls.repository.get())
         if self.lab_tests is not None and analysis.doc_type == "health_report":
@@ -494,8 +499,9 @@ class VisibleDocumentService(DocumentCollectionService):
         replace: bool = False,
         password: str | None = None,
         doc_type: str | None = None,
+        hidden: bool = False,
     ) -> Row:
-        """Create or replace a document and persist its analysis.
+        """Create or replace a document and persist its analysis; ``hidden`` puts a new one among the hidden ones.
 
         A password-protected PDF is stored unlocked so it can be re-read later,
         and a Word or Excel file is stored as a PDF under ``name`` with ``.pdf``.
@@ -514,7 +520,45 @@ class VisibleDocumentService(DocumentCollectionService):
             raise FileExistsError(f"Document {name!r} already exists; use replace_document.")
         analysis, content = self.indexer.analyze(data, doc_type)
         with self.storage.writing(path, data):
-            return self.indexer.store(name, data, analysis, content)
+            return self.indexer.store(name, data, analysis, content, hidden=hidden)
+
+    def same_documents(self, data: bytes, hidden: bool = False) -> list[dict[str, Any]]:
+        """Stored visible (or hidden) documents that are this one: the same file, or the same PDF saved again."""
+        data, _ = self.decoder.convert(data, self.decoder.detect_format(data))
+        same, seen = [], set()
+        exact = self.documents.find_by_content(hashlib.sha256(data).hexdigest(), hidden=hidden)
+        if exact is not None:
+            same.append({**self._copy_fields(exact, hidden), "how": "identical file"})
+            seen.add(exact["name"])
+        fingerprint = text_fingerprint(data)
+        resaved = self.documents.find_by_fingerprint(fingerprint, hidden=hidden) if fingerprint else None
+        if resaved is not None and resaved["name"] not in seen:
+            same.append({**self._copy_fields(resaved, hidden), "how": "same text, saved again"})
+        return same
+
+    @staticmethod
+    def _copy_fields(row: Row, hidden: bool) -> dict[str, Any]:
+        """What a match shows: a hidden document only by name, title and type, never by link."""
+        fields = ("name", "title", "doc_type") if hidden else ("name", "document_id", "public_url", "title", "doc_type")
+        return {key: (str(row[key]) if key == "document_id" else row[key]) for key in fields if key in row}
+
+    def add_from_companion(self, requested_name: str | None, data: bytes, hidden: bool = True) -> dict[str, Any]:
+        """Store a document another Luna app hands over: among the hidden documents unless ``hidden`` is False.
+
+        The same document already on that side (the same file, or the same PDF saved again)
+        comes back as that duplicate instead of a second copy. A hidden one is answered
+        with its name, title and type only: never a link.
+        """
+        same = self.same_documents(data, hidden=hidden)
+        if same:
+            return {"status": "duplicate", "message": f"This document is already stored as {same[0]['name']!r}.", **same[0]}
+        if not hidden:
+            stored = self.upload(requested_name, data)
+            return {"status": stored["status"], **self._copy_fields(stored, False), "summary": stored.get("summary")}
+        data, detected = self.decoder.convert(data, self.decoder.detect_format(data))
+        name = self.storage.available_name(self.decoder.name_for(requested_name, detected))
+        stored = self.ingest_bytes(name, data, hidden=True)
+        return {"status": "created", **self._copy_fields(stored, True), "summary": stored.get("summary")}
 
     def upload(
         self,

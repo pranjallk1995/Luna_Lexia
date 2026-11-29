@@ -47,6 +47,9 @@ CREATE INDEX IF NOT EXISTS document_metadata_tags_idx
     ON document_metadata USING gin (tags);
 CREATE INDEX IF NOT EXISTS document_metadata_sha_idx
     ON document_metadata (content_sha256);
+-- The fingerprint of a PDF's text layer, to tell the same document saved again with other bytes (core/copies.py).
+ALTER TABLE document_metadata ADD COLUMN IF NOT EXISTS text_fingerprint text;
+CREATE INDEX IF NOT EXISTS document_metadata_text_fingerprint_idx ON document_metadata (text_fingerprint, hidden);
 CREATE INDEX IF NOT EXISTS document_metadata_hidden_idx
     ON document_metadata (hidden, updated_at DESC);
 CREATE INDEX IF NOT EXISTS document_metadata_favorite_idx

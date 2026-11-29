@@ -28,6 +28,8 @@ building a spending analysis through Lexia's tools. Select it for the sharper vi
 - **Checks them:** net pay against gross minus deductions, balances against transactions, totals against lines.
   Anything that doesn't add up is flagged for review.
 - **Search by words or meaning**, and ask questions answered from your own documents, with sources.
+- **Never the same document twice:** a statement downloaded again, with other bytes but the same text, is
+  recognised; your assistant can check before adding one.
 - **Browse and correct:** sort by relevance, date, size or name; favourite, hide, rename, and edit any extracted field.
 
 <p align="center">
@@ -65,6 +67,8 @@ year" finds the payslips and statements and builds the report. Every tool is lis
 
 Both read Lexia with its private `LUNALEXIA_API_TOKEN`, one person's documents at a time; see
 [Architecture](https://github.com/pranjallk1995/Luna_Lexia/wiki/Architecture#luna-vita-integration).
+[Luna Socia](https://github.com/pranjallk1995/Luna_Socia) adds the documents you send it, among your hidden
+documents unless you say otherwise, with its own key (`LUNALEXIA_COMPANION_TOKEN`) that can only add documents.
 
 ## Documentation
 

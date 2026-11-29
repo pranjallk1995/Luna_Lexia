@@ -11,6 +11,14 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 
+
+def companion_token() -> str:
+    """LUNALEXIA_COMPANION_TOKEN, when it is long enough to be a secret; otherwise blank (the route is off)."""
+    token = os.getenv("LUNALEXIA_COMPANION_TOKEN", "").strip()
+    if token and len(token) < 32:
+        raise RuntimeError("LUNALEXIA_COMPANION_TOKEN must contain at least 32 characters.")
+    return token
+
 @dataclass(frozen=True)
 class AppConfig:
     """Immutable backend settings loaded from environment variables."""
@@ -66,6 +74,9 @@ class AppConfig:
     document_model: str
     public_base_url: str = ""
     api_token: str = ""
+    # Lets Luna Socia add documents (POST /api/companion/documents) and nothing else: LUNALEXIA_COMPANION_TOKEN,
+    # the same value in Luna_Socia/.env. Blank turns the route off.
+    companion_token: str = ""
     host: str = "0.0.0.0"
     port: int = 8000
     allowed_formats: dict[str, str] = field(
@@ -210,5 +221,6 @@ class AppConfig:
             embedding_dimensions=int(os.getenv("EMBEDDING_DIMENSIONS", "1024")),
             public_base_url=public_base_url,
             api_token=api_token,
+            companion_token=companion_token(),
             docling_device=docling_device,
         )

@@ -56,7 +56,7 @@ class FakeDocumentRepository:
             **values,
             "tags": list(record.tags),
             "updated_at": "test",
-            "hidden": previous.get("hidden", False),
+            "hidden": previous.get("hidden", record.hidden),
             "favorite": previous.get("favorite", False),
             "document_id": document_id,
             "public_url": f"{public_base_url}{PUBLIC_DOCUMENT_PATH}{document_id}" if public_base_url else None,
@@ -90,6 +90,14 @@ class FakeDocumentRepository:
         if name not in self.rows:
             raise FileNotFoundError(name)
         return self.rows[name]["hidden"]
+
+    def find_by_content(self, content_sha256, hidden):
+        return next((self.public(row) for row in self.rows.values()
+                     if row["content_sha256"] == content_sha256 and row["hidden"] == hidden), None)
+
+    def find_by_fingerprint(self, fingerprint, hidden):
+        return next((self.public(row) for row in self.rows.values()
+                     if row.get("text_fingerprint") == fingerprint and row["hidden"] == hidden), None)
 
     def find_visible_by_content(self, content_sha256):
         return next(

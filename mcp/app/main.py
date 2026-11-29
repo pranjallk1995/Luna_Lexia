@@ -108,13 +108,14 @@ class LunaLexiaApplication:
             remove_user=self.remove_user,
             public_url=config.mcp_public_url or f"http://localhost:{config.port}",
             api_token=config.api_token,
+            companion_token=config.companion_token,
             open_paths=("/api/public/", "/api/downloads/", "/api/uploads/", "/api/drive/callback", "/api/gmail/callback"),
             host=config.host,
             port=config.port,
             icons=self.branding.mcp_icons(),
         )
         LexiaMCPTools(self.mcp, self.service, sources)
-        LexiaHTTPRoutes(self.mcp, self.service, self.branding, config.api_token)
+        LexiaHTTPRoutes(self.mcp, self.service, self.branding, config.api_token, config.companion_token)
 
     def remove_user(self, user_id: str) -> None:
         """Delete everything this person has in this app."""

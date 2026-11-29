@@ -22,6 +22,8 @@ services:
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:18001}
       UI_PUBLIC_URL: ${UI_PUBLIC_URL:-http://localhost:18501}
       LUNALEXIA_API_TOKEN: ${LUNALEXIA_API_TOKEN:-lunalexia-dev-token-for-localhost-only}
+      # Lets Luna Socia add the documents you send it, and nothing else; blank turns that off.
+      LUNALEXIA_COMPANION_TOKEN: ${LUNALEXIA_COMPANION_TOKEN:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     expose:

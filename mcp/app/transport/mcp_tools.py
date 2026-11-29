@@ -687,6 +687,26 @@ class LexiaMCPTools:
             source = sources.resolve(base64_data, document_url, file.model_dump() if file else None)
             return visible.upload(name or source.suggested_name, source.data, password, doc_type)
 
+        def copies(base64_data=None, document_url=None, file=None) -> dict[str, Any]:
+            source = sources.resolve(base64_data, document_url, file.model_dump() if file else None)
+            same = visible.same_documents(source.data)
+            return {"exists": bool(same), "same": same}
+
+        @server.tool(meta=FILE_PARAMS_META)
+        async def check_document_exists(
+            file: FileInput = None,
+            document_url: str | None = None,
+            content_base64: str | None = None,
+        ) -> dict[str, Any]:
+            """Check whether a document is already in Luna Lexia before adding it.
+
+            Provide exactly one source, as for upload_document. "same" lists stored documents
+            that are this one: the identical file, or the same PDF saved again with other bytes
+            (its text layer matches; a re-downloaded statement, say). "exists" is true when there
+            is any. A scan or photo only matches an identical file. Only visible documents are checked.
+            """
+            return await offload(copies, content_base64, document_url, file)
+
         @server.tool(meta=FILE_PARAMS_META)
         async def upload_document(
             name: str | None = None,

@@ -83,7 +83,8 @@ class DocumentRepository(Repository):
         """Insert or replace metadata and assign its stable public URL."""
         values = {**asdict(record), "extracted": Jsonb(record.extracted)}
         columns = list(values)
-        updates = ", ".join(f"{column} = EXCLUDED.{column}" for column in columns if column != "name")
+        # A re-read document stays on its side, visible or hidden.
+        updates = ", ".join(f"{column} = EXCLUDED.{column}" for column in columns if column not in ("name", "hidden"))
         with self.database.connect() as connection:
             connection.execute(
                 f"""INSERT INTO document_metadata ({', '.join(columns)})
@@ -144,6 +145,24 @@ class DocumentRepository(Repository):
         if row is None:
             raise FileNotFoundError(f"Document {name!r} was not found.")
         return bool(row["hidden"])
+
+    def find_by_content(self, content_sha256: str, hidden: bool) -> Row | None:
+        """Return the newest visible or hidden document with identical bytes, if any."""
+        return self.fetch_one(
+            f"""SELECT {self.COLUMNS} FROM document_metadata
+                WHERE content_sha256 = %s AND hidden = %s
+                ORDER BY updated_at DESC, name LIMIT 1""",
+            (content_sha256, hidden),
+        )
+
+    def find_by_fingerprint(self, fingerprint: str, hidden: bool) -> Row | None:
+        """Return the newest visible or hidden document whose text layer has this fingerprint, if any."""
+        return self.fetch_one(
+            f"""SELECT {self.COLUMNS} FROM document_metadata
+                WHERE text_fingerprint = %s AND hidden = %s
+                ORDER BY updated_at DESC, name LIMIT 1""",
+            (fingerprint, hidden),
+        )
 
     def find_visible_by_content(self, content_sha256: str) -> Row | None:
         """Return the newest visible document with identical bytes, if any."""

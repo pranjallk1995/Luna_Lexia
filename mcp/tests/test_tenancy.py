@@ -157,6 +157,7 @@ class RestUserTests(WithoutTestUser):
             routes=[
                 Route("/api/thing", whoami),
                 Route("/api/metadata", whoami),
+                Route("/api/companion/documents", whoami, methods=["POST"]),
                 Route("/api/public/x", lambda request: JSONResponse({"open": True})),
                 Route("/health", lambda request: JSONResponse({"ok": True})),
             ]
@@ -181,10 +182,13 @@ class RestUserTests(WithoutTestUser):
         self.assertEqual(client.get("/api/thing", headers=self.headers(user="../x")).status_code, 400)
 
     def test_the_companion_token_only_reaches_companion_routes(self) -> None:
+        # Luna Socia's key adds documents and does nothing else: not even read what Lexia holds.
         client = self.client()
-        self.assertEqual(client.get("/api/metadata", headers=self.headers(COMPANION)).status_code, 200)
+        added = client.post("/api/companion/documents", headers=self.headers(COMPANION))
+        self.assertEqual(added.json(), {"user": "ab12"})
+        self.assertEqual(client.get("/api/metadata", headers=self.headers(COMPANION)).status_code, 401)
         self.assertEqual(client.get("/api/thing", headers=self.headers(COMPANION)).status_code, 401)
-        self.assertEqual(client.post("/api/metadata", headers=self.headers(COMPANION)).status_code, 401)
+        self.assertEqual(client.get("/api/companion/documents", headers=self.headers(COMPANION)).status_code, 401)
 
     def test_open_paths_and_non_api_routes_need_nothing(self) -> None:
         client = self.client()
