@@ -422,6 +422,12 @@ in the thumbnail URL as well as new sizes in `config.py`.
   to what failed. Show the backend's reason, not a generic error.
 - **Forms:** `lv-form`, `lv-form-row`, and `lv-field`, with visible labels. A refused
   form keeps what was typed.
+- **Choices:** a row of chips that picks something (rooms, filters, a mode). A selected
+  chip is a solid light pill: `#ececec` background and border, `#111` text at weight 600,
+  and a `✓` before the label, so it reads at a glance among the outlined ones (Lumia's
+  `ll-choice-active`). A chip that toggles carries `aria-pressed`. Keep labels short
+  enough that a row of choices fits on one line ("Full", not "Full speed"); put the long
+  form in the `title`.
 
 ## Adding a missing picture
 
@@ -510,6 +516,8 @@ Screens only one app has. Their classes use the app's prefix.
   presets) or **Color** (picker and chips), the everyday schemes (no weather, music, or
   per-key ones; playing first, then yours), and the selected lights, each of which can be
   selected alone.
+- When a PC's bridge has fan control, the Now bar adds a **PC fans** cell with the four
+  fan modes as equal chips (`FanModes compact`); it is hidden otherwise.
 
 ### Lumia: Schemes, Schedules, Devices
 
@@ -518,8 +526,11 @@ Screens only one app has. Their classes use the app's prefix.
   (`ll-split-panel`) is sticky on desktop.
 - **Schemes:** a **Plays on** chip row (`ll-plays-on`) shares Home's selection, so a
   scheme plays where Home has rooms selected; on phones the row scrolls sideways. Cards
-  (`ll-scheme-card`) lead with the scheme's color strip, then **Play** or **Stop**, and
-  edit and delete for your own; a playing card is outlined amber. The side column holds
+  (`ll-scheme-card`) lead with the scheme's color strip, which plays the scheme on the
+  selection, and stops it there only when it already plays on all of it, so a playing
+  scheme can be added to another room, group, or light. Beside the name sit **Stop
+  everywhere** (while it plays anywhere) and edit and delete for your own; a playing card
+  is outlined amber and says where it plays. The side column holds
   **Follow the weather** and **Follow the music**, each a switch over the schemes its
   slots play. Transitions follow below.
 - **Schedules:** the Today strip, then rows (`ll-schedule`) with the time, what it does
@@ -533,18 +544,31 @@ Screens only one app has. Their classes use the app's prefix.
 
 ### Lumia: PC tab
 
-- One `ll-panel ll-pc-card` per PC light: keyboards first, then mice and case parts.
-  The head names the device, its zone or LED range, and how many keys or LEDs it has.
-- The surface is an SVG drawn from the device's own layout: keys as rounded squares with
-  their labels (`ll-pc-keyboard`), LEDs as dots in a row (`ll-pc-strip`). Press and drag
+- A top row (`ll-pc-top`): the device strip (`ll-pc-devices`), one compact chip per PC
+  light with its icon, name, and a dot in its color (details in the `title`), and, when a
+  PC's bridge has fan control, the **Fans** box (`ll-pc-fans`) with Silent, Standard,
+  Turbo, and Full. It wraps under the devices on narrow screens.
+- **Fan speeds** (`ll-fan-speeds`) folds under it: an **All fans** bar with a slider and
+  25 / 50 / 75 / 100% steps, then a tile per fan (`ll-fan-tile`) with a fan icon that
+  turns faster as the speed rises, the speed in large figures, and its own slider.
+- One editor for the chosen device: its name with **Live** (and **Show** when Live is
+  off), then the surface, an SVG drawn from the device's own layout: keycaps on a deck
+  for keyboards (`ll-pc-keyboard`), large LED bubbles in a row for case parts and mice
+  (`ll-pc-strip`). Lit keys glow in their color with readable labels. Press and drag
   paints like a brush; each key has a `<title>` with its name.
-- Tools below it: brush color with the color chips and **Erase**, group buttons
-  (WASD, Arrows, ...), background color, **Fill with brush**, **Rainbow**, **Clear**,
-  brightness, a **Live** toggle, and **Save as scheme**. A pressed tool uses `ll-pc-on`
-  and `aria-pressed`.
+- **Paint** chips (`ll-pc-chip`): **All keys** (All LEDs), the built-in groups, and your
+  shortcut keys (dashed). A chip whose keys are all painted shows as selected (the
+  solid pill with a `✓`, `ll-pc-chip-on`, `aria-pressed`); clicking it again with the
+  same color clears those keys.
+- **Saved** lists per-key schemes as even tiles (`ll-pc-saved-tile`): play, the
+  scheme's colors as dots, edit, and delete with **Undo**; the one playing is outlined.
+- The side panel (`ll-pc-panel`): the brush swatch (a color picker) with Brush and
+  Eraser, twelve RGB colors, **Whole keyboard** (unpainted color, brightness, Fill,
+  Rainbow, Clear), then **Effect** and **Save as a scheme**, folded with a chevron.
 - With **Live** on, the device gets the pattern 250 ms after the last stroke, one
   request rather than one per key, following "Finished choices" under
-  [Behavior](#behavior).
+  [Behavior](#behavior). The editor opens on what the device shows: the per-key scheme
+  playing on it, or the keys last painted.
 
 ## Known deviations
 
