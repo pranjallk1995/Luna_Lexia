@@ -1,6 +1,5 @@
 """The app's own models, reported to Luna Sentia's model monitor."""
 
-import asyncio
 import time
 import unittest
 
@@ -39,10 +38,10 @@ class ModelUsageTests(unittest.TestCase):
         from app.transport.http_routes import LexiaHTTPRoutes
 
         routes = LexiaHTTPRoutes.__new__(LexiaHTTPRoutes)
-        self.assertEqual(asyncio.run(routes.models(None))["app"], "lexia")
+        self.assertEqual(routes.models(None)["app"], "lexia")
         with tenancy.acting_as("someone"):
             with self.assertRaises(PermissionError):
-                asyncio.run(routes.models(None))
+                routes.models(None)
 
 
 if __name__ == "__main__":
