@@ -59,7 +59,7 @@ function AddPassword({ onSaved }: { onSaved: () => void }) {
       className="lv-form"
       onSubmit={(event) => {
         event.preventDefault();
-        if (ready && !busy) save();
+        if (ready && !busy) void save();
       }}
     >
       <input
@@ -120,7 +120,7 @@ function PinForm({ action, icon: Icon, ready = true, run, onCancel, children }: 
       className="lv-form"
       onSubmit={(event) => {
         event.preventDefault();
-        if (pin && ready && !busy) confirm();
+        if (pin && ready && !busy) void confirm();
       }}
     >
       {children}

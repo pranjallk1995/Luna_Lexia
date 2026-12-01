@@ -43,7 +43,7 @@ def _serve(factory: Callable[..., Any], args: tuple, kwargs: dict, connection, i
             return
         try:
             connection.send(("ok", getattr(model, method)(*call_args, **call_kwargs)))
-        except BaseException as error:  # noqa: BLE001 - every failure goes back to the app
+        except Exception as error:  # noqa: BLE001 - every failure goes back to the app
             try:
                 connection.send(("error", error))
             except Exception:  # noqa: BLE001 - the exception itself would not pickle

@@ -32,7 +32,7 @@ from app.data.repositories import DocumentRepository, PublicURLRepository, Row
 from app.data.storage import DocumentStorage
 from app.integrations.extraction import DocumentAnalyzer
 from app.integrations.office import OfficeConverter
-from app.integrations.parsing import DoclingParser
+from app.integrations.parsing import DoclingParser, IdleDoclingParser
 from app.services.passwords import opened_with
 from app.services.documents import DocumentPayloadDecoder, PreviewRenderer
 from app.services.pipeline import DocumentPipeline
@@ -1054,7 +1054,7 @@ class LexiaService:
         config: AppConfig,
         documents: DocumentRepository,
         public_urls: PublicURLRepository,
-        parser: DoclingParser,
+        parser: DoclingParser | IdleDoclingParser,
         analyzer: DocumentAnalyzer,
     ) -> LexiaService:
         """Wire the use cases around the given persistence and analysis adapters."""
