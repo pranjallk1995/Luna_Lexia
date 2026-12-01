@@ -147,7 +147,14 @@ class FakeOAuth(DriveOAuth):
         return "me@example.com", "refresh-token"
 
 
-class ImportTestCase(unittest.TestCase):
+class ImportTestCaseHelpers:
+    """Helpers the test cases below share."""
+
+    def connect(self):
+        self.imports.connect("http://localhost:18001/api/drive/callback?code=x&state=y", "y")
+
+
+class ImportTestCase(ImportTestCaseHelpers, unittest.TestCase):
     def setUp(self):
         self.temp, self.downloads_temp = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name) / "u_owner"
@@ -181,9 +188,6 @@ class ImportTestCase(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
         self.downloads_temp.cleanup()
-
-    def connect(self):
-        self.imports.connect("http://localhost:18001/api/drive/callback?code=x&state=y", "y")
 
 
 class DriveConnectionTests(ImportTestCase):

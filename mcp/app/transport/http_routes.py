@@ -96,7 +96,11 @@ class LexiaHTTPRoutes:
 
     @staticmethod
     def error(error: Exception) -> JSONResponse:
-        status = 401 if isinstance(error, PermissionError) else 404 if isinstance(error, FileNotFoundError) else 400
+        status = 400
+        if isinstance(error, PermissionError):
+            status = 401
+        elif isinstance(error, FileNotFoundError):
+            status = 404
         return JSONResponse({"error": str(error)}, status_code=status)
 
     @staticmethod

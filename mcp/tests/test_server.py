@@ -38,7 +38,14 @@ TOKEN = "x" * 32
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
-class ServerTestCase(unittest.TestCase):
+class ServerTestCaseHelpers:
+    """Helpers the test cases below share."""
+
+    def client(self) -> TestClient:
+        return TestClient(self.server.streamable_http_app())
+
+
+class ServerTestCase(ServerTestCaseHelpers, unittest.TestCase):
     """Register the real adapters over an in-memory service graph."""
 
     def setUp(self) -> None:
@@ -85,9 +92,6 @@ class ServerTestCase(unittest.TestCase):
     def call(self, tool_name: str, arguments: dict):
         tool = self.server._tool_manager.get_tool(tool_name)
         return asyncio.run(tool.run(arguments))
-
-    def client(self) -> TestClient:
-        return TestClient(self.server.streamable_http_app())
 
 
 class MCPToolTests(ServerTestCase):

@@ -16,7 +16,7 @@ const byNumber = (a?: number | null, b?: number | null, direction = 1) => {
   if ((a == null) !== (b == null)) return a == null ? 1 : -1;
   return direction * ((a ?? 0) - (b ?? 0));
 };
-const time = (value?: string | null) => (value ? Date.parse(value) : NaN);
+const time = (value?: string | null) => (value ? Date.parse(value) : Number.NaN);
 /** Earliest first, or latest first with ``direction`` -1; either way undated items go last. */
 const byTime = (a?: string | null, b?: string | null, direction = 1) => {
   const [x, y] = [time(a), time(b)];

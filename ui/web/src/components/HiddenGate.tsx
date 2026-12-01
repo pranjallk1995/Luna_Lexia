@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, LockOpen } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { focusOnMount } from "../focus";
 
 type PinStatus = { pin_set: boolean; unlocked: boolean; locked_seconds: number; settings_url: string };
 
@@ -98,7 +99,7 @@ export function HiddenGate({ noun, children }: { noun: string; children: ReactNo
         value={pin}
         onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
         disabled={locked_seconds > 0 || unlock.isPending}
-        autoFocus
+        ref={focusOnMount}
       />
       <button className="lv-button lv-button-primary" type="submit" disabled={!pin || locked_seconds > 0 || unlock.isPending}>
         {unlock.isPending ? "Checking…" : "Unlock"}

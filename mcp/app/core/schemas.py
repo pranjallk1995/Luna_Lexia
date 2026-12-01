@@ -41,7 +41,7 @@ DATE_FORMATS = (
 MONTH_FORMATS = ("%Y-%m", "%m/%Y", "%m-%Y", "%b %Y", "%B %Y", "%b-%Y", "%B-%Y", "%b-%y", "%b %y")
 # The date inside a longer printed value: "12/Sep/2025 08:02AM", "2025-09-12T08:02:00".
 DATE_IN_TEXT = re.compile(
-    r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}(?:\s*[/.-]\s*|\s+)(?:\d{1,2}|[A-Za-z]{3,9})(?:\s*[/.-]\s*|,?\s+)\d{2,4}\b"
+    r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[\s/.-]+(?:\d{1,2}|[A-Za-z]{3,9})[\s/.,-]+\d{2,4}\b"
 )
 # A time printed after a date: " 08:02AM", "T08:02:00", ", 5:23 PM IST".
 TRAILING_TIME = re.compile(
@@ -88,6 +88,13 @@ def parse_amount(value: Any) -> float | None:
     return -amount if negative else amount
 
 
+def tighten_separators(text: str) -> str:
+    """'12 / 03 / 2024' as '12/03/2024': no spaces around a date's separators."""
+    for separator in "/.-":
+        text = separator.join(part.strip() for part in text.split(separator))
+    return text
+
+
 def parse_date(value: Any) -> date | None:
     """Parse common date spellings (day before month, as Indian documents print them).
 
@@ -103,7 +110,7 @@ def parse_date(value: Any) -> date | None:
     text = re.sub(r"\s+", " ", str(value)).strip().rstrip(".")
     candidates = [text]
     if (untimed := TRAILING_TIME.sub("", text)) != text:
-        candidates.append(re.sub(r"\s*([/.-])\s*", r"\1", untimed))
+        candidates.append(tighten_separators(untimed))
     for candidate in candidates:
         for date_format in DATE_FORMATS:
             try:
@@ -180,7 +187,7 @@ def pick_choice(options: tuple[str, ...], value: Any) -> str | None:
     return next((option for option in options if text.startswith(option)), None)
 
 
-def Choice(*options: str) -> Any:
+def one_of(*options: str) -> Any:
     """A nullable literal whose input is matched leniently by ``pick_choice``."""
     return Annotated[Literal[options] | None, BeforeValidator(partial(pick_choice, options))]
 
@@ -194,7 +201,7 @@ Day = Annotated[date | None, BeforeValidator(parse_date)]
 Month = Annotated[str | None, BeforeValidator(parse_month)]
 PartialDay = Annotated[str | None, BeforeValidator(parse_partial_date)]
 YearRange = Annotated[str | None, BeforeValidator(parse_year_range)]
-Regime = Choice("old", "new")
+Regime = one_of("old", "new")
 
 
 def financial_year_for(day: date) -> str:
@@ -565,7 +572,7 @@ class TaxStatement(ExtractedDetails):
     DATE_FIELDS = ("statement_date",)
     AMOUNT_FIELD = "total_tds"
 
-    statement_kind: Choice("form_26as", "ais", "tis", "tax_computation") = Field(
+    statement_kind: one_of("form_26as", "ais", "tis", "tax_computation") = Field(
         None,
         description=(
             "form_26as, ais (Annual Information Statement), tis, or tax_computation "
@@ -662,10 +669,10 @@ class BankStatement(ExtractedDetails):
         flags = []
         values = (self.opening_balance, self.total_credits, self.total_debits, self.closing_balance)
         if None not in values:
-            opening, credits, debits, closing = values
-            if not close(opening + credits - debits, closing):
+            opening, money_in, money_out, closing = values
+            if not close(opening + money_in - money_out, closing):
                 flags.append(
-                    f"Opening balance plus credits minus debits ({money(opening + credits - debits)}) "
+                    f"Opening balance plus credits minus debits ({money(opening + money_in - money_out)}) "
                     f"does not equal the closing balance ({money(closing)})."
                 )
         previous, mismatched = self.opening_balance, 0
@@ -694,7 +701,7 @@ class CardTransaction(Item):
     date: Day = None
     description: Text = None
     amount: Money = None
-    kind: Choice("debit", "credit") = None
+    kind: one_of("debit", "credit") = None
 
 
 class CreditCardStatement(ExtractedDetails):
@@ -774,7 +781,7 @@ class Invoice(ExtractedDetails):
     total_tax: Money = None
     total_amount: Money = Field(None, description="Grand total payable")
     amount_paid: Money = None
-    payment_status: Choice("paid", "unpaid", "partially_paid") = None
+    payment_status: one_of("paid", "unpaid", "partially_paid") = None
     payment_method: Text = None
     currency: Identifier = None
 
@@ -783,7 +790,9 @@ class Invoice(ExtractedDetails):
         gst = [value for value in (self.cgst, self.sgst, self.igst) if value is not None]
         if gst and self.total_tax is not None and not close(sum(gst), self.total_tax):
             flags.append(f"CGST, SGST, and IGST add up to {money(sum(gst))}, not total tax {money(self.total_tax)}.")
-        tax = self.total_tax if self.total_tax is not None else (sum(gst) if gst else None)
+        tax = self.total_tax
+        if tax is None and gst:
+            tax = sum(gst)
         if None not in (self.subtotal, tax, self.total_amount):
             expected = self.subtotal - (self.discount or 0) + tax
             if not close(expected, self.total_amount):
@@ -829,7 +838,7 @@ class InvestmentProof(ExtractedDetails):
     DATE_FIELDS = ("payment_date", "period_to", "period_from")
     AMOUNT_FIELD = "amount_paid"
 
-    proof_kind: Choice(
+    proof_kind: one_of(
         "life_insurance",
         "health_insurance",
         "elss",
@@ -866,7 +875,7 @@ class LoanStatement(ExtractedDetails):
     lender_name: Text = None
     borrower_names: Text = None
     loan_account_number: Text = None
-    loan_type: Choice("home", "education", "vehicle", "personal", "gold", "other") = None
+    loan_type: one_of("home", "education", "vehicle", "personal", "gold", "other") = None
     property_address: Text = Field(None, description="Home loans only")
     agreement_date: Day = Field(None, description="Agreement or sanction date")
     certificate_date: Day = Field(None, description="Interest certificate or statement date")
@@ -899,8 +908,8 @@ class LoanStatement(ExtractedDetails):
 class CapitalGainEntry(Item):
     security_name: Text = None
     isin: Identifier = None
-    asset_class: Choice("equity_mutual_fund", "debt_mutual_fund", "equity", "other") = None
-    term: Choice("short", "long") = None
+    asset_class: one_of("equity_mutual_fund", "debt_mutual_fund", "equity", "other") = None
+    term: one_of("short", "long") = None
     units: Number = None
     purchase_date: Day = None
     sale_date: Day = None
@@ -933,7 +942,9 @@ class CapitalGainsStatement(ExtractedDetails):
         if None not in (short, long, total) and not close(short + long, total):
             flags.append(f"Short- and long-term gains add up to {money(short + long)}, not the total {money(total)}.")
         # Statements often print only the short- and long-term totals.
-        expected = total if total is not None else short + long if None not in (short, long) else None
+        expected = total
+        if expected is None and None not in (short, long):
+            expected = short + long
         gains = amount_total(self.entries, "gain")
         if self.entries and expected is not None and not close(gains or 0.0, expected):
             flags.append(
@@ -948,7 +959,7 @@ class IdentityDocument(ExtractedDetails):
     DATE_FIELDS = ("issue_date",)
     TRACKS_FINANCIAL_YEAR = False
 
-    id_kind: Choice("pan", "aadhaar", "passport", "driving_licence", "voter_id", "other") = None
+    id_kind: one_of("pan", "aadhaar", "passport", "driving_licence", "voter_id", "other") = None
     holder_name: Text = None
     id_number: Identifier = None
     date_of_birth: Day = None
@@ -992,7 +1003,7 @@ class OfferLetter(ExtractedDetails):
     designation: Text = None
     department: Text = None
     work_location: Text = None
-    employment_type: Choice("full_time", "contract", "internship", "other") = None
+    employment_type: one_of("full_time", "contract", "internship", "other") = None
     offer_date: Day = None
     joining_date: Day = None
     acceptance_deadline: Day = None
@@ -1026,7 +1037,7 @@ class EmploymentLetter(ExtractedDetails):
     AMOUNT_REQUIRED = False
     TRACKS_FINANCIAL_YEAR = False
 
-    letter_kind: Choice(
+    letter_kind: one_of(
         "appointment",
         "experience",
         "relieving",
@@ -1094,7 +1105,7 @@ class EducationalCertificate(ExtractedDetails):
     DATE_FIELDS = ("issue_date",)
     TRACKS_FINANCIAL_YEAR = False
 
-    certificate_kind: Choice(
+    certificate_kind: one_of(
         "degree",
         "provisional_degree",
         "marksheet",
@@ -1146,7 +1157,7 @@ class Recognition(ExtractedDetails):
     DATE_FIELDS = ("date",)
     TRACKS_FINANCIAL_YEAR = False
 
-    recognition_kind: Choice(
+    recognition_kind: one_of(
         "award", "recommendation", "appreciation", "course_certificate", "membership", "other"
     ) = None
     title: Text = Field(None, description="Award or certificate name")
@@ -1176,7 +1187,7 @@ class RentalAgreement(ExtractedDetails):
     security_deposit: Money = None
     annual_escalation_percent: Number = None
     notice_period_days: Number = None
-    registered: Choice("yes", "no") = Field(None, description="Registered or notarized with stamp duty")
+    registered: one_of("yes", "no") = Field(None, description="Registered or notarized with stamp duty")
     stamp_duty_paid: Money = None
 
     LANDLORD_PAN_ANNUAL_RENT: ClassVar[float] = 100_000
@@ -1192,7 +1203,7 @@ class InsurancePolicy(ExtractedDetails):
     DATE_FIELDS = ("issue_date", "policy_from")
     AMOUNT_FIELD = "total_premium"
 
-    policy_kind: Choice("health", "term_life", "life", "motor", "home", "travel", "other") = Field(
+    policy_kind: one_of("health", "term_life", "life", "motor", "home", "travel", "other") = Field(
         None, description="motor covers cars and two-wheelers; term_life and life are life cover"
     )
     insurer: Text = None
@@ -1211,7 +1222,7 @@ class InsurancePolicy(ExtractedDetails):
     base_premium: Money = Field(None, description="Net premium before GST (all covers combined)")
     gst: Money = None
     total_premium: Money = Field(None, description="Premium including GST")
-    premium_frequency: Choice("single", "monthly", "quarterly", "half_yearly", "yearly") = None
+    premium_frequency: one_of("single", "monthly", "quarterly", "half_yearly", "yearly") = None
     tax_section: Text = Field(None, description="80D or 80C if the policy mentions one")
 
     @model_validator(mode="after")
@@ -1264,7 +1275,7 @@ class BankAccountProof(ExtractedDetails):
     DATE_FIELDS = ("issue_date",)
     TRACKS_FINANCIAL_YEAR = False
 
-    proof_kind: Choice("cancelled_cheque", "cheque_book", "passbook", "bank_letter", "other") = Field(
+    proof_kind: one_of("cancelled_cheque", "cheque_book", "passbook", "bank_letter", "other") = Field(
         None, description="cancelled_cheque: a cheque leaf marked CANCELLED"
     )
     bank_name: Text = None
@@ -1292,7 +1303,7 @@ class ProvidentFundDocument(ExtractedDetails):
     AMOUNT_REQUIRED = False
     TRACKS_FINANCIAL_YEAR = False
 
-    document_kind: Choice(
+    document_kind: one_of(
         "uan_card", "form_11", "form_2_nomination", "eps_form", "gratuity_form_f", "passbook", "other"
     ) = Field(None, description="UAN card, Form 11 declaration, Form 2 or gratuity Form F nomination, passbook")
     member_name: Text = None
@@ -1329,7 +1340,7 @@ class LegalDocument(ExtractedDetails):
     AMOUNT_REQUIRED = False
     TRACKS_FINANCIAL_YEAR = False
 
-    legal_kind: Choice(
+    legal_kind: one_of(
         "legal_notice", "nda", "agreement", "affidavit", "power_of_attorney", "court_order", "complaint", "other"
     ) = None
     title: Text = None
@@ -1353,7 +1364,7 @@ class MedicalRecord(ExtractedDetails):
     AMOUNT_REQUIRED = False
     TRACKS_FINANCIAL_YEAR = False
 
-    record_kind: Choice(
+    record_kind: one_of(
         "medical_report", "fitness_certificate", "prescription", "lab_report", "discharge_summary", "other"
     ) = None
     patient_name: Text = None
@@ -1362,7 +1373,7 @@ class MedicalRecord(ExtractedDetails):
     record_date: Day = None
     purpose: Text = Field(None, description="e.g. pre-employment check, consultation")
     findings: Text = Field(None, description="Diagnosis or conclusion in one sentence")
-    fit_for_work: Choice("yes", "no") = None
+    fit_for_work: one_of("yes", "no") = None
     amount_paid: Money = Field(None, description="Bills only; preventive check-ups count for 80D")
 
 
@@ -1416,7 +1427,7 @@ class ConsultationSummary(ExtractedDetails):
     patient_name: Text = None
     patient_id: Text = Field(None, description="MRN, UHID, or patient ID")
     patient_age: Text = Field(None, description="Age as printed, e.g. 45 Years")
-    patient_gender: Choice("male", "female", "other") = None
+    patient_gender: one_of("male", "female", "other") = None
     complaints: list[str] = Field(default_factory=list, max_length=20, description="Chief complaints and presenting problems")
     diagnoses: list[str] = Field(default_factory=list, max_length=20, description="Diagnoses or conditions, e.g. hypertension")
     history: Text = Field(None, description="Past, family, or social history in one sentence, e.g. Father has diabetes")
@@ -1476,7 +1487,20 @@ def test_key(name: str | None) -> str:
 
 
 # A lab result printed as a number, possibly with its unit after it ("14 g/dL", "4.00").
-PRINTED_NUMBER = re.compile(r"^\s*([-+]?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?)(?:\s*[^\d\s<>=≤≥:].*|\s+\d+\^.*)?$")
+PRINTED_NUMBER = re.compile(r"\s*([-+]?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?)")
+# What may follow it: nothing, a unit or word (not a comparison), or a power of ten ("4.5 10^6/uL").
+AFTER_NUMBER = re.compile(r"(?:\s*[^\d\s<>=≤≥:]|\s+\d+\^).*")
+
+
+def printed_number(text: str) -> float | None:
+    """The number a lab result prints, with any unit after it; None for a range, a comparison, or words."""
+    number = PRINTED_NUMBER.match(text)
+    if not number:
+        return None
+    rest = text[number.end():].rstrip("\n")
+    if rest and not AFTER_NUMBER.fullmatch(rest):
+        return None
+    return float(number[1].replace(",", ""))
 # A date in a result column: the summary's "18 Apr 26" beside a section name.
 PRINTED_DATE = re.compile(r"^\s*\d{1,2}[\s/.-]+[A-Za-z]{3,9}[\s/.-]+\d{2,4}\s*$")
 # Reference intervals printed plainly, without categories such as "Desirable:".
@@ -1493,7 +1517,15 @@ HEALTHY_CATEGORY = re.compile(
     re.IGNORECASE,
 )
 # A package name that is only an order or visit number: "PO10000143292-196".
-ORDER_NUMBER = re.compile(r"(?:(?:po|order|visit|ref)\s*(?:no\.?|number|id)?\s*[:#.-]?\s*)?[A-Z]{0,4}[\d/_#.-]{4,}[A-Z\d/_.-]*", re.IGNORECASE)
+ORDER_PREFIX = re.compile(r"(?:po|order|visit|ref)(?:\s*(?:no\.?|number|id))?(?:\s*[:#.-])?\s*", re.IGNORECASE)
+ORDER_CODE = re.compile(r"[A-Z]{0,4}[\d/_#.-]{4}[A-Z\d/_#.-]*", re.IGNORECASE)
+
+
+def is_order_number(text: str) -> bool:
+    if ORDER_CODE.fullmatch(text):
+        return True
+    prefix = ORDER_PREFIX.match(text)
+    return bool(prefix and ORDER_CODE.fullmatch(text[prefix.end():]))
 # Acronyms that name one test however a lab spells it out: "SGOT (Aspartate Aminotransferase)".
 ACRONYM = re.compile(r"\b[A-Z][A-Z0-9]{2,}\b")
 # The panel a test belongs to: by the section it is printed under, else by its own name.
@@ -1582,7 +1614,7 @@ def category_limits(text: str | None) -> tuple[float | None, float | None] | Non
 def parse_package_name(value: Any) -> str | None:
     """A test package's name; an order or visit number in its place is dropped."""
     text = clean_text(value)
-    return None if text and ORDER_NUMBER.fullmatch(text) else text
+    return None if text and is_order_number(text) else text
 
 
 class LabResult(Item):
@@ -1644,7 +1676,7 @@ class HealthReport(ExtractedDetails):
             re.IGNORECASE,
         ),
         "report_date": re.compile(
-            r"\b(?:report(?:ed)?\s+(?:date(?:\s*(?:&|and|/)\s*time)?|on)|date\s+of\s+report)\b", re.IGNORECASE
+            r"\b(?:report(?:ed)?\s+(?:on|date(?:\s*(?:[&/]|and)\s*time)?)|date\s+of\s+report)\b", re.IGNORECASE
         ),
     }
     MISSING_COLLECTION_FLAG: ClassVar[str] = (
@@ -1654,7 +1686,7 @@ class HealthReport(ExtractedDetails):
     lab_name: Text = Field(None, description="Diagnostic lab or provider, e.g. Thyrocare, Dr Lal PathLabs")
     patient_name: Text = None
     patient_age: Text = Field(None, description="Age as printed, e.g. 31 Yrs or 31Y 3M 17D")
-    patient_gender: Choice("male", "female", "other") = None
+    patient_gender: one_of("male", "female", "other") = None
     patient_id: Text = Field(None, description="Patient, lab visit, or sample ID")
     referred_by: Text = Field(None, description="Referring doctor, if printed")
     package_name: Annotated[str | None, BeforeValidator(parse_package_name)] = Field(
@@ -1669,7 +1701,7 @@ class HealthReport(ExtractedDetails):
         "Sample Collected, e.g. 12/Sep/2025 08:02AM; copy it as printed",
     )
     report_date: Day = Field(None, description="Date the report was issued")
-    report_status: Choice("final", "partial", "provisional") = None
+    report_status: one_of("final", "partial", "provisional") = None
     results: list[LabResult] = Field(
         default_factory=list,
         max_length=250,
@@ -1701,8 +1733,8 @@ class HealthReport(ExtractedDetails):
                 continue  # A section heading, or the date column of a summary.
             if result.unit:
                 result.unit = result.unit.replace("Âµ", "µ").replace("Â", "")
-            if result.value_text and (number := PRINTED_NUMBER.match(result.value_text)):
-                result.value, result.value_text = float(number[1].replace(",", "")), None
+            if result.value_text and (number := printed_number(result.value_text)) is not None:
+                result.value, result.value_text = number, None
             elif result.value_text and BOUNDED.match(result.value_text):
                 result.value = None  # "< 24" is not 24.
             elif result.value is not None:

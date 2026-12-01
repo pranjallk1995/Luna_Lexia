@@ -6,6 +6,7 @@ import { passwords, useDocumentTypes, usePasswords, type RevealedPassword, type 
 import { messageOf } from "../lib";
 import { Dialog } from "./Dialog";
 import { useToast } from "./Toasts";
+import { focusOnMount } from "../focus";
 
 /** How long a shown password stays on screen before its dialog closes by itself. */
 const SHOWN_SECONDS = 60;
@@ -134,7 +135,7 @@ function PinForm({ action, icon: Icon, ready = true, run, onCancel, children }: 
         placeholder="Your Luna PIN, to confirm"
         value={pin}
         onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
-        autoFocus={!children}
+        ref={children ? undefined : focusOnMount}
       />
       {error && <p className="lv-alert lv-alert-error">{error}</p>}
       <div className="lv-confirm-actions">
@@ -186,7 +187,7 @@ function ShowDialog({ item, onClose }: { item: SavedPassword; onClose: () => voi
             </button>
           </div>
           <p className="lv-caption">This closes by itself in a minute.</p>
-          <button className="lv-button lv-button-wide" type="button" onClick={onClose} autoFocus>
+          <button className="lv-button lv-button-wide" type="button" onClick={onClose} ref={focusOnMount}>
             Done
           </button>
         </div>
@@ -238,7 +239,7 @@ function EditDialog({ item, onSaved, onClose }: { item: SavedPassword; onSaved: 
           placeholder="Label"
           value={label}
           onChange={(event) => setLabel(event.target.value)}
-          autoFocus
+          ref={focusOnMount}
         />
         <input
           className="lv-input"

@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 
 from app.integrations.drive import DOWNLOADABLE, DriveOAuth, renewing_credentials
 
+PLAIN_TEXT = "text/plain"
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 # Mail often labels a PDF application/octet-stream, so its extension counts too.
 IMPORTABLE_EXTENSIONS = frozenset({".pdf", ".png", ".jpg", ".jpeg", ".webp", ".docx", ".doc", ".xlsx", ".xls"})
@@ -118,10 +119,10 @@ def text_of(message: dict) -> str:
     found: dict[str, str] = {}
     for part in parts_of(message.get("payload") or {}):
         mime_type, data = part.get("mimeType"), (part.get("body") or {}).get("data")
-        if mime_type in ("text/plain", "text/html") and data and not part.get("filename"):
+        if mime_type in (PLAIN_TEXT, "text/html") and data and not part.get("filename"):
             found[mime_type] = found.get(mime_type, "") + decoded(data).decode(errors="replace")
-    if found.get("text/plain", "").strip():
-        return found["text/plain"]
+    if found.get(PLAIN_TEXT, "").strip():
+        return found[PLAIN_TEXT]
     text = HTML_TAG.sub("\n", HTML_NOISE.sub(" ", found.get("text/html", "")))
     return BLANK_LINES.sub("\n", SPACES.sub(" ", html.unescape(text))).strip() or message.get("snippet", "")
 

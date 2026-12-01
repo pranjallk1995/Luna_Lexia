@@ -248,7 +248,9 @@ class FileImporter:
 
     @staticmethod
     def source_of(item: dict[str, Any]) -> str:
-        return "url" if item.get("document_url") else "file" if item.get("file") else "base64"
+        if item.get("document_url"):
+            return "url"
+        return "file" if item.get("file") else "base64"
 
 
 class ImportSkipped(Exception):

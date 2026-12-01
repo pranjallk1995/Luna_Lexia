@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { messageOf } from "../lib";
 import { Dialog } from "./Dialog";
+import { focusOnMount } from "../focus";
 
 type Props = {
   title: string;
@@ -41,7 +42,7 @@ export function ConfirmDialog({ title, message, subject, action, icon: Icon, run
         <button className="lv-button" type="button" onClick={onClose}>
           Cancel
         </button>
-        <button className="lv-button lv-button-primary" type="button" disabled={busy} onClick={confirm} autoFocus>
+        <button className="lv-button lv-button-primary" type="button" disabled={busy} onClick={confirm} ref={focusOnMount}>
           <Icon size={17} />
           {action}
         </button>

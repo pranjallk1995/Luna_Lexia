@@ -95,7 +95,7 @@ def report(app: str) -> dict[str, Any]:
     """What ``GET /api/models`` answers: this app's own models and its share of the GPU."""
     return {
         "app": app,
-        "models": sorted((model.status() for model in list(_MODELS)), key=lambda row: row["name"]),
+        "models": sorted((model.status() for model in _MODELS.copy()), key=lambda row: row["name"]),
         "gpu": process_gpu(),
         "at": time.time(),
     }

@@ -7,6 +7,7 @@ import { VALUE_COLUMN, cell, fieldLabel, isListField, itemColumns, tableRows, ta
 import { useModal } from "./Dialog";
 import type { CardAction } from "./DocumentCard";
 import { useToast } from "./Toasts";
+import { focusOnMount } from "../focus";
 
 type EditableProps = {
   label: string;
@@ -55,7 +56,7 @@ function EditableText({ label, value, shown, maxLength, placeholder, save }: Edi
         <input
           className="lv-input"
           aria-label={label}
-          autoFocus
+          ref={focusOnMount}
           value={draft}
           maxLength={maxLength}
           placeholder={placeholder}
@@ -138,7 +139,7 @@ function TagEditor({ document, maxTags, actions }: TagsProps) {
           <input
             className="lv-input"
             aria-label="New tag"
-            autoFocus
+            ref={focusOnMount}
             placeholder="Tag name"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
@@ -266,7 +267,7 @@ function ListField({ field, label, columns, values, onSave }: { field: string; l
               {names.map((name) => (
                 <th key={name}>{columns ? fieldLabel(name) : VALUE_COLUMN}</th>
               ))}
-              <th aria-hidden="true" />
+              <th aria-label="Remove row" />
             </tr>
           </thead>
           <tbody>
@@ -479,6 +480,7 @@ export function PreviewDialog({ document, position, total, next, section, settin
       <div className="lv-viewer-body">
         <div
           className="lv-stage"
+          role="presentation"
           onClick={(event) => {
             if (event.target === event.currentTarget) onClose();
           }}

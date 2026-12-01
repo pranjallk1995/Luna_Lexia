@@ -42,7 +42,6 @@ class Chunker:
     # Bump when passages are built differently, so every document is embedded again.
     VERSION = 2
     PADDING = re.compile(r"[ \t]{2,}")
-    RULE_LINE = re.compile(r"^\s*\|?[\s:|-]*-{3,}[\s:|-]*\|?\s*$", re.M)
 
     def __init__(self, size: int = 1200, overlap: int = 200) -> None:
         self.size = size
@@ -81,7 +80,13 @@ class Chunker:
     @classmethod
     def compact(cls, text: str) -> str:
         """Drop Markdown table rules and the space padding of table cells."""
-        return cls.PADDING.sub(" ", cls.RULE_LINE.sub("", text)).strip()
+        lines = ("" if cls.is_rule(line) else line for line in text.split("\n"))
+        return cls.PADDING.sub(" ", "\n".join(lines)).strip()
+
+    @staticmethod
+    def is_rule(line: str) -> bool:
+        """A Markdown table rule, such as ``|---|:--:|``."""
+        return "---" in line and not line.strip(" \t\r|:-")
 
     def windows(self, text: str) -> list[str]:
         """Windows of about ``size`` characters, cut at line breaks where possible."""

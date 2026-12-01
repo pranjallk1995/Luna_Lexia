@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Serializes schema changes across connections; any fixed number works.
 SCHEMA_LOCK = 7264519
+LOCK_SCHEMAS = "SELECT pg_advisory_xact_lock(%s)"
 ADOPTABLE_TABLES = """
     SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
@@ -59,7 +60,7 @@ class TenantSchemas:
     def adopt_public_tables(self) -> int:
         """Move data from before there were users into the owner's schema, all or nothing."""
         with self.transaction() as connection:
-            connection.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK,))
+            connection.execute(LOCK_SCHEMAS, (SCHEMA_LOCK,))
             tables = [first_value(row) for row in connection.execute(ADOPTABLE_TABLES).fetchall()]
             if not tables:
                 return 0
@@ -85,7 +86,7 @@ class TenantSchemas:
             self._creating.add(user_id)
             try:
                 with self.transaction() as connection:
-                    connection.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK,))
+                    connection.execute(LOCK_SCHEMAS, (SCHEMA_LOCK,))
                     connection.execute(
                         sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(tenancy.space_name(user_id)))
                     )
@@ -103,7 +104,7 @@ class TenantSchemas:
         tenancy.forbid(user_id)
         with self._lock:
             with self.transaction() as connection:
-                connection.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK,))
+                connection.execute(LOCK_SCHEMAS, (SCHEMA_LOCK,))
                 connection.execute(
                     sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(tenancy.space_name(user_id)))
                 )

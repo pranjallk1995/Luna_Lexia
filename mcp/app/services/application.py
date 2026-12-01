@@ -40,6 +40,8 @@ from app.services.reanalysis import Reanalysis
 from app.services.downloads import DownloadStore, DownloadTicket
 from app.services.uploads import UploadLinkStore
 
+NO_DOCUMENT_NAMES = "Provide at least one document name."
+
 
 # The compact view of a document returned to LLM clients when listing or searching.
 SUMMARY_FIELDS = (
@@ -70,7 +72,7 @@ def summarize(row: Row, fields: tuple[str, ...] = SUMMARY_FIELDS) -> Row:
     return {key: row[key] for key in fields if key in row}
 
 
-def page(items: list[Row], total: int, limit: int, offset: int) -> dict[str, Any]:
+def page(items: list[Row], total: int, offset: int) -> dict[str, Any]:
     """Wrap one page of results with the offset of the next page, if any."""
     next_offset = offset + len(items)
     return {
@@ -452,7 +454,7 @@ class DocumentCollectionService:
 
     def remove_many(self, names: list[str]) -> dict[str, Any]:
         """Delete many documents in this collection, reporting each failure instead of stopping."""
-        clean_names = unique_names(names, "Provide at least one document name.")
+        clean_names = unique_names(names, NO_DOCUMENT_NAMES)
         return self._apply_batch(
             [(name, lambda name=name: self.remove(name)["removed_name"]) for name in clean_names],
             "removed",
@@ -464,7 +466,7 @@ class VisibleDocumentService(DocumentCollectionService):
 
     HIDDEN = False
     WRONG_COLLECTION_MESSAGE = "Hidden documents require authentication."
-    RENAME_STEM_PATTERN = re.compile(r"[A-Za-z0-9_]+")
+    RENAME_STEM_PATTERN = re.compile(r"\w+", re.ASCII)
 
     def __init__(
         self,
@@ -631,14 +633,13 @@ class VisibleDocumentService(DocumentCollectionService):
             rows = self.list(doc_types, financial_year)
             limit, offset = min(max(limit, 1), max_limit), max(offset, 0)
             selected = rows[offset : offset + limit]
-            return page([summarize(row, DATA_FIELDS) for row in selected], len(rows), limit, offset)
-        clean_names = unique_names(names, "Provide at least one document name.")
+            return page([summarize(row, DATA_FIELDS) for row in selected], len(rows), offset)
+        clean_names = unique_names(names, NO_DOCUMENT_NAMES)
         if len(clean_names) > max_limit:
             raise ValueError(f"Request details for at most {max_limit} documents at a time.")
         rows = [self.documents.get(name, hidden=False) for name in clean_names]
         result = page(
             [summarize(row, DATA_FIELDS) for row in rows if row is not None],
-            len(clean_names),
             len(clean_names),
             0,
         )
@@ -726,7 +727,7 @@ class VisibleDocumentService(DocumentCollectionService):
         """Return one page of compact document summaries, newest first."""
         rows = self.list(doc_types, financial_year)
         limit, offset = min(max(limit, 1), max_limit), max(offset, 0)
-        return page([summarize(row) for row in rows[offset : offset + limit]], len(rows), limit, offset)
+        return page([summarize(row) for row in rows[offset : offset + limit]], len(rows), offset)
 
     def set_favorite(self, names: list[str], favorite: bool) -> dict[str, Any]:
         """Add visible documents to Favorites or remove them."""
@@ -750,7 +751,7 @@ class VisibleDocumentService(DocumentCollectionService):
 
     def select_paths(self, names: list[str], max_documents: int, max_bytes: int) -> list[Path]:
         """Resolve a bounded, deduplicated batch of visible document paths."""
-        clean_names = unique_names(names, "Provide at least one document name.")
+        clean_names = unique_names(names, NO_DOCUMENT_NAMES)
         if len(clean_names) > max_documents:
             raise ValueError(f"Select at most {max_documents} documents at a time.")
         paths = [self.path(name) for name in clean_names]
@@ -808,7 +809,7 @@ class DocumentPreviewService:
         self.max_documents = max_documents
 
     def preview(self, names: list[str]) -> PreviewResult:
-        clean_names = unique_names(names, "Provide at least one document name.")
+        clean_names = unique_names(names, NO_DOCUMENT_NAMES)
         if len(clean_names) > self.max_documents:
             raise ValueError(
                 f"Preview at most {self.max_documents} documents at a time; "

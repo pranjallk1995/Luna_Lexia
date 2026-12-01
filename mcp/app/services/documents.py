@@ -108,7 +108,9 @@ class DocumentPayloadDecoder:
                     names = set(archive.namelist())
             except zipfile.BadZipFile:
                 return None
-            return "DOCX" if "word/document.xml" in names else "XLSX" if "xl/workbook.xml" in names else None
+            if "word/document.xml" in names:
+                return "DOCX"
+            return "XLSX" if "xl/workbook.xml" in names else None
         if data.startswith(OLE_SIGNATURE):
             if "EncryptedPackage".encode("utf-16-le") in data:
                 raise ValueError(cls.PROTECTED_OFFICE_MESSAGE)
@@ -180,7 +182,9 @@ class DocumentPayloadDecoder:
                 if opened is not None:
                     self.keyring.worked(row)
                     return opened
-        also = f" None of your {tried} saved password{'s' if tried != 1 else ''} opened it either." if tried else ""
+        also = ""
+        if tried:
+            also = f" None of your {tried} saved password{'s' if tried != 1 else ''} opened it either."
         if password:
             raise ValueError("The PDF password is incorrect." + also)
         raise ValueError(self.PASSWORD_REQUIRED_MESSAGE + also + self.SAVE_HINT)

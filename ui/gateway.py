@@ -29,6 +29,7 @@ from hidden_pin import LOCKED, HiddenPin
 from documents import DocumentFiles
 from sso import CURRENT_USER, LunaSingleSignOn, send_user, signed_in_user
 
+DOCUMENT_NOT_FOUND = "Document not found."
 NAME = r"[^/]+"
 JOB = r"[0-9a-fA-F-]+"
 # The backend routes the browser app may reach, as (method, path pattern).
@@ -189,7 +190,7 @@ class UIGateway:
         try:
             data = await anyio.to_thread.run_sync(self.files.thumbnail, name)
         except UNREADABLE:
-            return JSONResponse({"error": "Document not found."}, status_code=404)
+            return JSONResponse({"error": DOCUMENT_NOT_FOUND}, status_code=404)
         return Response(data, media_type="image/webp", headers={"Cache-Control": UIConfig.IMMUTABLE_CACHE_CONTROL})
 
     async def page(self, request: Request) -> Response:
@@ -209,7 +210,7 @@ class UIGateway:
         try:
             path = self.files.path(request.path_params["name"])
         except FileNotFoundError:
-            return JSONResponse({"error": "Document not found."}, status_code=404)
+            return JSONResponse({"error": DOCUMENT_NOT_FOUND}, status_code=404)
         download = request.query_params.get("download")
         serve = partial(FileResponse, path, headers={"Cache-Control": UIConfig.IMMUTABLE_CACHE_CONTROL})
         return serve(filename=download) if download else serve()
@@ -247,7 +248,7 @@ class UIGateway:
                     return JSONResponse({"error": UNAVAILABLE}, status_code=502)
                 hidden = True
             if hidden and not unlocked:
-                return JSONResponse({"error": "Document not found."}, status_code=404)
+                return JSONResponse({"error": DOCUMENT_NOT_FOUND}, status_code=404)
             response = await handler(request)
             if hidden:
                 response.headers["Cache-Control"] = "private, no-store"

@@ -1,7 +1,7 @@
 """MCP tools that let LLM clients manage Luna Lexia documents."""
 
 from collections.abc import Callable
-from typing import Annotated, Any, Literal, TypeVar
+from typing import Annotated, Any, Literal
 
 import anyio
 from mcp.server.fastmcp import FastMCP, Image as MCPImage
@@ -12,7 +12,6 @@ from app.core.schemas import DocTypeName
 from app.integrations.remote import DocumentSourceResolver
 from app.services.application import LexiaService, PreviewResult
 
-Result = TypeVar("Result")
 
 # ChatGPT passes attachments to parameters listed here as {download_url, file_id}.
 FILE_PARAMS_META = {"openai/fileParams": ["file"]}
@@ -157,7 +156,7 @@ UploadItems = Annotated[
 ]
 
 
-async def offload(function: Callable[..., Result], *args: Any) -> Result:
+async def offload[Result](function: Callable[..., Result], *args: Any) -> Result:
     """Run slow, blocking work (model analysis, rendering, archives) off the event loop.
 
     FastMCP calls synchronous tools on the event loop, so a blocking tool would
