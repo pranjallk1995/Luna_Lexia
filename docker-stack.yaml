@@ -1,0 +1,116 @@
+# Luna Lexia as a Docker Swarm stack: what ./Luna_Sentia/luna.sh start deploys when Swarm is on.
+#
+# The page runs twice, a master (luna-lexia-ui) and a backup (luna-lexia-ui-backup): Sentia's proxy sends every
+# request to the master and falls over to the backup only while the master is down or being replaced, so
+# updating Lexia never shows an error page.
+# The backend (luna-lexia-mcp) runs once: it reads documents on the GPU and runs imports, which two at once would do twice. An update starts the new one first and
+# stops the old one when the new one is healthy (a few seconds of overlap), and rolls back if it never is.
+#
+# Ports are the proxy's (127.0.0.1:18501 for the page, 18001 for the MCP server): Swarm can only publish on
+# every interface, so the stack publishes none. docker-compose.yaml still serves ./luna.sh start --watch.
+# The GPU: Docker's default runtime is nvidia, and NVIDIA_VISIBLE_DEVICES asks it for the GPU, as gpus: all did;
+# a Swarm GPU resource would let only one service hold this machine's one GPU.
+
+x-update: &update
+  update_config:
+    order: start-first
+    failure_action: rollback
+    monitor: 30s
+  rollback_config:
+    order: start-first
+  restart_policy:
+    condition: any
+    delay: 5s
+
+x-ui: &ui
+  image: ghcr.io/pranjallk1995/luna-lexia-ui:${LUNA_IMAGE_TAG:-v2.5.0}
+  working_dir: /workspace/ui
+  environment:
+    DOCUMENT_DIR: /data/documents
+    LUNA_SSO_INTERNAL_URL: ${LUNA_SSO_INTERNAL_URL:-http://luna-sentia-auth:8000}
+    LUNA_SSO_URL: ${LUNA_SSO_URL:-http://localhost:19001}
+    LUNALEXIA_ALLOWED_EMAILS: ${LUNALEXIA_ALLOWED_EMAILS:-}
+    LUNALEXIA_API_TOKEN: ${LUNALEXIA_API_TOKEN:-lunalexia-dev-token-for-localhost-only}
+    LUNALEXIA_API_URL: http://luna-lexia-mcp:8000
+  volumes:
+    - document_data:/data/documents:ro
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/health', timeout=2)"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+
+services:
+  mcp:
+    image: ghcr.io/pranjallk1995/luna-lexia-mcp:${LUNA_IMAGE_TAG:-v2.5.0}
+    working_dir: /workspace/mcp
+    environment:
+      DATABASE_URL: postgresql://lunalexia:${POSTGRES_PASSWORD:-lunalexia-dev}@luna-sentia-db:5432/lunalexia
+      DOCLING_DEVICE: ${DOCLING_DEVICE:-auto}
+      DOCUMENT_DIR: /data/documents
+      DOCUMENT_MODEL: ${DOCUMENT_MODEL:-huihui_ai/qwen3-vl-abliterated:8b-instruct}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      LUNA_SSO_INTERNAL_URL: ${LUNA_SSO_INTERNAL_URL:-http://luna-sentia-auth:8000}
+      LUNA_SSO_URL: ${LUNA_SSO_URL:-http://localhost:19001}
+      LUNALEXIA_API_TOKEN: ${LUNALEXIA_API_TOKEN:-lunalexia-dev-token-for-localhost-only}
+      LUNALEXIA_COMPANION_TOKEN: ${LUNALEXIA_COMPANION_TOKEN:-}
+      LUNALEXIA_PUBLIC_BASE_URL: ${LUNALEXIA_PUBLIC_BASE_URL:-}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:18001}
+      OLLAMA_URL: ${OLLAMA_URL:-http://luna-sentia-ollama:11434}
+      PAGE_IMAGES_WITH_TEXT: ${PAGE_IMAGES_WITH_TEXT:-true}
+      UI_PUBLIC_URL: ${UI_PUBLIC_URL:-http://localhost:18501}
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      - document_data:/data/documents
+      - download_data:/data/downloads
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      sentia_network:
+        aliases: [luna-lexia-mcp]
+    deploy:
+      replicas: 1
+      <<: *update
+
+  # The master: every request goes here while it is healthy.
+  ui:
+    <<: *ui
+    networks:
+      sentia_network:
+        aliases: [luna-lexia-ui]
+    deploy:
+      replicas: 1
+      <<: *update
+
+  # The backup: the same page, serving only while the master is down or being replaced.
+  ui-backup:
+    <<: *ui
+    networks:
+      sentia_network:
+        aliases: [luna-lexia-ui-backup]
+    deploy:
+      replicas: 1
+      <<: *update
+
+networks:
+  sentia_network:
+    external: true
+    name: luna_sentia_network
+
+# The volumes Compose made, with their data: the stack uses them as they are.
+volumes:
+  document_data:
+    external: true
+    name: luna_lexia_document_data
+  download_data:
+    external: true
+    name: luna_lexia_download_data
