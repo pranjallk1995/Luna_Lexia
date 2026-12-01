@@ -1,0 +1,22 @@
+# Analyse this repository with SonarQube on every push to main; the steps are shared in Luna Sentia's sonar.yml.
+name: SonarQube
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces an analysis still running.
+concurrency:
+  group: sonar-${{ github.repository }}
+  cancel-in-progress: true
+
+jobs:
+  sonar:
+    uses: pranjallk1995/Luna_Sentia/.github/workflows/sonar.yml@main
+    with:
+      app: lexia
+    secrets: inherit
