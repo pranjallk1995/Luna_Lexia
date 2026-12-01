@@ -88,6 +88,24 @@ class FileImporter:
                 contextvars.copy_context().run, self.fetch_ahead, upcoming, drive
             )
 
+    def record(self, job_id: str, item: dict[str, Any], file: Any, name: str, outcome: str,
+               document_name: str | None, error: str | None) -> None:
+        """Note one item's outcome on its job."""
+        self.imports.record_item(
+            job_id,
+            {
+                "source": "drive" if file or item.get("drive_file_id") else self.source_of(item),
+                "source_id": file.file_id if file else item.get("drive_file_id") or item.get("document_url"),
+                "content_md5": file.version if file else None,
+                "name": name or "(unnamed)",
+                "path": file.path if file else None,
+                "outcome": outcome,
+                "document_name": document_name,
+                "error": error,
+                "position": item.get("position"),
+            },
+        )
+
     def run(
         self, item: dict[str, Any], job_id: str, drive: DriveClient | None, upcoming: dict[str, Any] | None = None
     ) -> str:
@@ -108,20 +126,7 @@ class FileImporter:
             outcome, document_name, error = *self.upload(item, name, data), None
         except ImportSkipped as stop:
             outcome, document_name, error = stop.outcome, None, stop.error
-        self.imports.record_item(
-            job_id,
-            {
-                "source": "drive" if file or item.get("drive_file_id") else self.source_of(item),
-                "source_id": file.file_id if file else item.get("drive_file_id") or item.get("document_url"),
-                "content_md5": file.version if file else None,
-                "name": name or "(unnamed)",
-                "path": file.path if file else None,
-                "outcome": outcome,
-                "document_name": document_name,
-                "error": error,
-                "position": item.get("position"),
-            },
-        )
+        self.record(job_id, item, file, name, outcome, document_name, error)
         return outcome
 
     def remember(self, job_id: str, password: str | None, details: str | None) -> None:

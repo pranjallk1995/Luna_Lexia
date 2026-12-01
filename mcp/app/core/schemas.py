@@ -40,9 +40,19 @@ DATE_FORMATS = (
 )
 MONTH_FORMATS = ("%Y-%m", "%m/%Y", "%m-%Y", "%b %Y", "%B %Y", "%b-%Y", "%B-%Y", "%b-%y", "%b %y")
 # The date inside a longer printed value: "12/Sep/2025 08:02AM", "2025-09-12T08:02:00".
-DATE_IN_TEXT = re.compile(
-    r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[\s/.-]+(?:\d{1,2}|[A-Za-z]{3,9})[\s/.,-]+\d{2,4}\b"
-)
+ISO_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
+DAY_FIRST_DATE = re.compile(r"\d{1,2}[\s/.-]+(?:\d{1,2}|[A-Za-z]{3,9})[\s/.,-]+\d{2,4}\b")
+# Field descriptions some document types share.
+TAX_SHEETS_ONLY = "Tax computation sheets"
+# "date & time", "date and time", or "date/time" after a label, or just "date".
+AND_TIME = r"(?:\s*(?:[&/]|and)\s*time)?"
+PASSBOOKS_ONLY = "Passbooks only"
+
+
+def date_in_text(text: str) -> str | None:
+    """The first date printed in ``text``, ISO or day first."""
+    found = [match for match in (ISO_DATE.search(text), DAY_FIRST_DATE.search(text)) if match]
+    return min(found, key=lambda match: match.start())[0] if found else None
 # A time printed after a date: " 08:02AM", "T08:02:00", ", 5:23 PM IST".
 TRAILING_TIME = re.compile(
     r"(?:[T\s,]+|\s*-\s*)\d{1,2}[:.]\d{2}(?:[:.]\d{2}(?:\.\d+)?)?\s*(?:[AaPp]\.?[Mm]\.?)?"
@@ -322,8 +332,8 @@ class ExtractedDetails(BaseModel):
             if getattr(self, name, None):
                 continue
             for match in re.finditer(label.pattern + r"[\s:|\-]*(?P<value>[^\n|]{6,40})", text or "", label.flags):
-                printed = DATE_IN_TEXT.search(match["value"])
-                if printed and (day := parse_date(printed[0])):
+                printed = date_in_text(match["value"])
+                if printed and (day := parse_date(printed)):
                     setattr(self, name, day)
                     filled.append(name)
                     break
@@ -600,10 +610,10 @@ class TaxStatement(ExtractedDetails):
     interest_income_reported: Money = None
     dividend_income_reported: Money = None
     securities_sale_reported: Money = None
-    gross_total_income: Money = Field(None, description="Tax computation sheets")
-    total_deductions: Money = Field(None, description="Tax computation sheets")
-    taxable_income: Money = Field(None, description="Tax computation sheets")
-    tax_payable: Money = Field(None, description="Tax computation sheets")
+    gross_total_income: Money = Field(None, description=TAX_SHEETS_ONLY)
+    total_deductions: Money = Field(None, description=TAX_SHEETS_ONLY)
+    taxable_income: Money = Field(None, description=TAX_SHEETS_ONLY)
+    tax_payable: Money = Field(None, description=TAX_SHEETS_ONLY)
 
     def rules(self) -> list[str]:
         entries = amount_total(self.tds_entries, "tax_deducted")
@@ -1324,12 +1334,12 @@ class ProvidentFundDocument(ExtractedDetails):
     date_of_joining: Day = None
     document_date: Day = None
     previous_pf_account: Identifier = None
-    financial_year: YearRange = Field(None, description="Passbooks only")
+    financial_year: YearRange = Field(None, description=PASSBOOKS_ONLY)
     nominees: list[Nominee] = Field(default_factory=list, max_length=10)
-    employee_share_balance: Money = Field(None, description="Passbooks only")
-    employer_share_balance: Money = Field(None, description="Passbooks only")
-    pension_balance: Money = Field(None, description="Passbooks only")
-    total_balance: Money = Field(None, description="Passbooks only")
+    employee_share_balance: Money = Field(None, description=PASSBOOKS_ONLY)
+    employer_share_balance: Money = Field(None, description=PASSBOOKS_ONLY)
+    pension_balance: Money = Field(None, description=PASSBOOKS_ONLY)
+    total_balance: Money = Field(None, description=PASSBOOKS_ONLY)
 
     def rules(self) -> list[str]:
         shares = [nominee.share_percent for nominee in self.nominees if nominee.share_percent is not None]
@@ -1708,13 +1718,11 @@ class HealthReport(ExtractedDetails):
     # Results trend by the day the sample was taken, so a report must have one.
     PRINTED_DATES = {
         "collection_date": re.compile(
-            r"\b(?:sample\s+)?(?:collection\s+(?:date(?:\s*(?:&|and|/)\s*time)?|on|time)|collected\s+(?:on|date|at)"
+            rf"\b(?:sample\s+)?(?:collection\s+(?:date{AND_TIME}|on|time)|collected\s+(?:on|date|at)"
             r"|date\s+of\s+(?:sample\s+)?collection|sample\s+date)\b",
             re.IGNORECASE,
         ),
-        "report_date": re.compile(
-            r"\b(?:report(?:ed)?\s+(?:on|date(?:\s*(?:[&/]|and)\s*time)?)|date\s+of\s+report)\b", re.IGNORECASE
-        ),
+        "report_date": re.compile(rf"\b(?:report(?:ed)?\s+(?:on|date{AND_TIME})|date\s+of\s+report)\b", re.IGNORECASE),
     }
     MISSING_COLLECTION_FLAG: ClassVar[str] = (
         "The sample collection date was not found; set collection_date so the results join their trends."

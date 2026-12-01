@@ -140,7 +140,6 @@ class ShowcaseSorter:
     @classmethod
     def smoothed(cls, path: list[int], similarity: np.ndarray) -> list[int]:
         """Reverse stretches of the path (2-opt) while that raises the total neighbor similarity."""
-        size = len(path)
         for _ in range(cls.MAX_SMOOTHING_PASSES):
             if not cls.improve(path, similarity):
                 break
