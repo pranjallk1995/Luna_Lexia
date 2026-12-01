@@ -19,6 +19,12 @@ def companion_token() -> str:
         raise RuntimeError("LUNALEXIA_COMPANION_TOKEN must contain at least 32 characters.")
     return token
 
+def refuse(problem: bool, message: str) -> None:
+    """Stop at start-up with ``message`` when a setting has ``problem``."""
+    if problem:
+        raise RuntimeError(message)
+
+
 @dataclass(frozen=True)
 class AppConfig:
     """Immutable backend settings loaded from environment variables."""
@@ -173,29 +179,28 @@ class AppConfig:
     def from_env(cls) -> "AppConfig":
         """Build and validate backend configuration from the environment."""
         database_url = os.getenv("DATABASE_URL", "").strip()
-        if not database_url:
-            raise RuntimeError("DATABASE_URL is required.")
+        refuse(not database_url, "DATABASE_URL is required.")
         ollama_url = os.getenv("OLLAMA_URL", "http://luna-sentia-ollama:11434").rstrip("/")
         parsed = urlparse(ollama_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise RuntimeError("OLLAMA_URL must be a valid HTTP(S) URL.")
+        refuse(parsed.scheme not in {"http", "https"} or not parsed.netloc, "OLLAMA_URL must be a valid HTTP(S) URL.")
         document_model = os.getenv("DOCUMENT_MODEL", "huihui_ai/qwen3-vl-abliterated:8b-instruct").strip()
-        if not document_model:
-            raise RuntimeError("DOCUMENT_MODEL cannot be blank.")
+        refuse(not document_model, "DOCUMENT_MODEL cannot be blank.")
         public_base_url = os.getenv("LUNALEXIA_PUBLIC_BASE_URL", "").strip().rstrip("/")
         if public_base_url:
             public_url = urlparse(public_base_url)
-            if public_url.scheme != "https" or not public_url.netloc:
-                raise RuntimeError("LUNALEXIA_PUBLIC_BASE_URL must be a valid HTTPS URL.")
+            refuse(
+                public_url.scheme != "https" or not public_url.netloc,
+                "LUNALEXIA_PUBLIC_BASE_URL must be a valid HTTPS URL.",
+            )
         api_token = os.getenv("LUNALEXIA_API_TOKEN", "").strip()
-        if len(api_token) < 32:
-            raise RuntimeError("LUNALEXIA_API_TOKEN must contain at least 32 characters.")
+        refuse(len(api_token) < 32, "LUNALEXIA_API_TOKEN must contain at least 32 characters.")
         docling_device = os.getenv("DOCLING_DEVICE", "auto").strip().lower()
-        if docling_device not in cls.DOCLING_DEVICES:
-            raise RuntimeError(f"DOCLING_DEVICE must be one of: {', '.join(sorted(cls.DOCLING_DEVICES))}.")
+        refuse(
+            docling_device not in cls.DOCLING_DEVICES,
+            f"DOCLING_DEVICE must be one of: {', '.join(sorted(cls.DOCLING_DEVICES))}.",
+        )
         page_images_with_text = os.getenv("PAGE_IMAGES_WITH_TEXT", "true").strip().lower()
-        if page_images_with_text not in {"true", "false"}:
-            raise RuntimeError("PAGE_IMAGES_WITH_TEXT must be true or false.")
+        refuse(page_images_with_text not in {"true", "false"}, "PAGE_IMAGES_WITH_TEXT must be true or false.")
         mcp_public_url = os.getenv("MCP_PUBLIC_URL", "").strip().rstrip("/")
         if mcp_public_url:
             parsed_public_url = urlparse(mcp_public_url)
@@ -203,8 +208,10 @@ class AppConfig:
                 parsed_public_url.scheme == "http"
                 and parsed_public_url.hostname in cls.LOCAL_HOSTS
             )
-            if not (parsed_public_url.scheme == "https" or local_http) or not parsed_public_url.netloc:
-                raise RuntimeError("MCP_PUBLIC_URL must be an HTTPS URL, or HTTP on localhost.")
+            refuse(
+                not (parsed_public_url.scheme == "https" or local_http) or not parsed_public_url.netloc,
+                "MCP_PUBLIC_URL must be an HTTPS URL, or HTTP on localhost.",
+            )
         return cls(
             google_client_id=os.getenv("GOOGLE_CLIENT_ID", "").strip(),
             google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET", "").strip(),

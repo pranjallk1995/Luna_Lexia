@@ -517,6 +517,24 @@ class Form16(ExtractedDetails):
         total = self.total_tax_deducted
         if quarterly is not None and total is not None and not close(quarterly, total):
             flags.append(f"Quarterly TDS adds up to {money(quarterly)}, not the total {money(total)}.")
+        flags += self.income_flags()
+        deductions = amount_total(self.chapter_via_deductions, "deductible_amount")
+        stated = self.total_chapter_via_deductions
+        if deductions is not None and stated is not None and not close(deductions, stated):
+            flags.append(
+                f"Chapter VI-A deductions add up to {money(deductions)}, not the stated {money(stated)}."
+            )
+        income, taxable = self.gross_total_income, self.total_taxable_income
+        if None not in (income, stated, taxable) and not close(income - stated, taxable):
+            flags.append(
+                f"Gross total income minus deductions ({money(income - stated)}) does not equal "
+                f"total taxable income ({money(taxable)})."
+            )
+        return flags
+
+    def income_flags(self) -> list[str]:
+        """Salary income and net tax, each against the figures it is worked out from."""
+        flags = []
         gross, salary_income = self.gross_salary, self.income_chargeable_under_salaries
         if None not in (gross, self.standard_deduction, salary_income):
             expected = (
@@ -543,18 +561,6 @@ class Form16(ExtractedDetails):
                     f"Tax less rebate plus surcharge and cess, less relief ({money(expected)}), "
                     f"does not equal net tax payable ({money(self.net_tax_payable)})."
                 )
-        deductions = amount_total(self.chapter_via_deductions, "deductible_amount")
-        stated = self.total_chapter_via_deductions
-        if deductions is not None and stated is not None and not close(deductions, stated):
-            flags.append(
-                f"Chapter VI-A deductions add up to {money(deductions)}, not the stated {money(stated)}."
-            )
-        income, taxable = self.gross_total_income, self.total_taxable_income
-        if None not in (income, stated, taxable) and not close(income - stated, taxable):
-            flags.append(
-                f"Gross total income minus deductions ({money(income - stated)}) does not equal "
-                f"total taxable income ({money(taxable)})."
-            )
         return flags
 
 
@@ -675,12 +681,7 @@ class BankStatement(ExtractedDetails):
                     f"Opening balance plus credits minus debits ({money(opening + money_in - money_out)}) "
                     f"does not equal the closing balance ({money(closing)})."
                 )
-        previous, mismatched = self.opening_balance, 0
-        for item in self.transactions:
-            if previous is not None and item.balance is not None and (item.debit or item.credit):
-                if not close(previous - (item.debit or 0) + (item.credit or 0), item.balance):
-                    mismatched += 1
-            previous = item.balance
+        mismatched = self.unbalanced_rows()
         if mismatched:
             flags.append(
                 f"{mismatched} transaction(s) do not match the running balance; "
@@ -695,6 +696,16 @@ class BankStatement(ExtractedDetails):
             if outside:
                 flags.append(f"{len(outside)} transaction(s) fall outside the statement period.")
         return flags
+
+    def unbalanced_rows(self) -> int:
+        """How many transactions do not lead from the balance before them to their own."""
+        previous, mismatched = self.opening_balance, 0
+        for item in self.transactions:
+            moved = item.debit or item.credit
+            if previous is not None and item.balance is not None and moved:
+                mismatched += not close(previous - (item.debit or 0) + (item.credit or 0), item.balance)
+            previous = item.balance
+        return mismatched
 
 
 class CardTransaction(Item):
@@ -1557,6 +1568,14 @@ def parse_flag(value: Any) -> str | None:
     return LAB_FLAGS.get(text) or pick_choice(("low", "high", "normal", "abnormal"), text or None)
 
 
+def printed_panel(panel: str | None, test_name: str | None, package: str | None) -> str:
+    """The section a result is printed under, unless the model named the test or the whole package as it."""
+    printed = (panel or "").strip()
+    if printed and (test_key(printed) == test_key(test_name) or (package and test_key(printed) in test_key(package))):
+        return ""
+    return printed
+
+
 def lab_panel(
     panel: str | None, test_name: str | None, package: str | None = None, unit: str | None = None, text_result: bool = False
 ) -> str | None:
@@ -1566,18 +1585,16 @@ def lab_panel(
     protein, is urine; otherwise the test's own name decides, then the section it is
     printed under (a "hormone panel" may hold a thyroid test).
     """
-    printed = (panel or "").strip()
-    if printed and (test_key(printed) == test_key(test_name) or (package and test_key(printed) in test_key(package))):
-        printed = ""  # The model named the test, or the whole package, as its panel.
+    printed = printed_panel(panel, test_name, package)
     if re.search(r"/\s*[hl]pf\b", unit or "", re.IGNORECASE) or (text_result and DIPSTICK.search(test_name or "")):
         return PANELS[0][0]
-    for canonical, _, by_name in PANELS:
-        if re.search(by_name, test_name or "", re.IGNORECASE):
-            return canonical
-    for canonical, by_panel, _ in PANELS:
-        if printed and re.search(by_panel, printed, re.IGNORECASE):
-            return canonical
-    return printed or None
+    by_test = next((canonical for canonical, _, by_name in PANELS if re.search(by_name, test_name or "", re.IGNORECASE)), None)
+    if by_test:
+        return by_test
+    if not printed:
+        return None
+    by_section = (canonical for canonical, by_panel, _ in PANELS if re.search(by_panel, printed, re.IGNORECASE))
+    return next(by_section, printed)
 
 
 def printed_limits(text: str | None) -> tuple[float | None, float | None] | None:
@@ -1654,6 +1671,26 @@ class LabResult(Item):
         )
 
 
+def read_value(result: "LabResult") -> None:
+    """A number printed in the result text wins over the model's, which may be rescaled."""
+    if result.value_text and (number := printed_number(result.value_text)) is not None:
+        result.value, result.value_text = number, None
+    elif result.value_text and BOUNDED.match(result.value_text):
+        result.value = None  # "< 24" is not 24.
+    elif result.value is not None:
+        result.value_text = None  # Beside a number, the text is only its unit or a label.
+
+
+def fill_in(twin: "LabResult", result: "LabResult") -> None:
+    """Fill the row kept for a test with what its copy elsewhere in the report adds."""
+    ranged = twin.reference_range is not None or twin.reference_low is not None or twin.reference_high is not None
+    for name in LabResult.model_fields:
+        if ranged and name in ("reference_low", "reference_high"):
+            continue  # The interval stays the one printed with the row kept.
+        if getattr(twin, name) is None and getattr(result, name) is not None:
+            setattr(twin, name, getattr(result, name))
+
+
 class HealthReport(ExtractedDetails):
     """A diagnostic lab's test report, such as a full-body check-up with its blood and urine panels.
 
@@ -1714,6 +1751,26 @@ class HealthReport(ExtractedDetails):
         description="Only tests the report marks as pending or to follow, without a result; else empty",
     )
 
+    def tidy(self, result: "LabResult") -> bool:
+        """Make one result read as printed; False for a row that is not a result (a heading, a date)."""
+        if not result.test_name:
+            return False
+        dated = bool(result.value_text) and bool(PRINTED_DATE.match(result.value_text) or parse_date(result.value_text))
+        if dated or (result.value is None and not result.value_text):
+            return False  # A section heading, or the date column of a summary.
+        if result.unit:
+            result.unit = result.unit.replace("Âµ", "µ").replace("Â", "")
+        read_value(result)
+        if result.value is None and not result.reference_range and not result.unit:
+            return False  # A section row with a note, such as "Urine Routine: Automated".
+        if limits := printed_limits(result.reference_range) or category_limits(result.reference_range):
+            # Risk categories give the healthy one's limits, never the model's pick of boundaries.
+            result.reference_low, result.reference_high = limits
+        elif None not in (result.reference_low, result.reference_high) and result.reference_low > result.reference_high:
+            result.reference_low = result.reference_high = None  # Read from a table of categories.
+        result.panel = lab_panel(result.panel, result.test_name, self.package_name, result.unit, result.value is None)
+        return True
+
     @model_validator(mode="after")
     def clean_results(self) -> "HealthReport":
         """Make each result read as printed, then keep one row per test.
@@ -1724,42 +1781,14 @@ class HealthReport(ExtractedDetails):
         and date rows are dropped; and the doctor summary's copy of a test merges
         into its detailed row, matched by name or by an acronym both spell (SGOT).
         """
-        cleaned = []
-        for result in self.results:
-            if not result.test_name:
-                continue
-            dated = bool(result.value_text) and bool(PRINTED_DATE.match(result.value_text) or parse_date(result.value_text))
-            if dated or (result.value is None and not result.value_text):
-                continue  # A section heading, or the date column of a summary.
-            if result.unit:
-                result.unit = result.unit.replace("Âµ", "µ").replace("Â", "")
-            if result.value_text and (number := printed_number(result.value_text)) is not None:
-                result.value, result.value_text = number, None
-            elif result.value_text and BOUNDED.match(result.value_text):
-                result.value = None  # "< 24" is not 24.
-            elif result.value is not None:
-                result.value_text = None  # Beside a number, the text is only its unit or a label.
-            if result.value is None and not result.reference_range and not result.unit:
-                continue  # A section row with a note, such as "Urine Routine: Automated".
-            if limits := printed_limits(result.reference_range) or category_limits(result.reference_range):
-                # Risk categories give the healthy one's limits, never the model's pick of boundaries.
-                result.reference_low, result.reference_high = limits
-            elif None not in (result.reference_low, result.reference_high) and result.reference_low > result.reference_high:
-                result.reference_low = result.reference_high = None  # Read from a table of categories.
-            result.panel = lab_panel(result.panel, result.test_name, self.package_name, result.unit, result.value is None)
-            cleaned.append(result)
+        cleaned = [result for result in self.results if self.tidy(result)]
         merged: list[LabResult] = []
         for result in cleaned:
             twin = next((kept for kept in merged if self.same_test(kept, result)), None)
             if twin is None:
                 merged.append(result)
-                continue
-            ranged = twin.reference_range is not None or twin.reference_low is not None or twin.reference_high is not None
-            for name in LabResult.model_fields:
-                if ranged and name in ("reference_low", "reference_high"):
-                    continue  # The interval stays the one printed with the row kept.
-                if getattr(twin, name) is None and getattr(result, name) is not None:
-                    setattr(twin, name, getattr(result, name))
+            else:
+                fill_in(twin, result)
         for result in merged:
             outside = result.out_of_range()
             if outside is not None and result.flag in ("low", "high", "normal") and (result.flag == "normal") == outside:

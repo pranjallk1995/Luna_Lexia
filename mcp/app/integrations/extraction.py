@@ -126,6 +126,61 @@ class PasswordFinder:
             return []
 
 
+
+class PageTables:
+    """Sort one page's Markdown lines into table data rows and the text around them (see table_rows)."""
+
+    def __init__(
+        self, min_rows: int, totals_are_rows: bool, result_table: re.Pattern[str] | None,
+        outline: list[str], rows: list[tuple[str | None, str]],
+    ) -> None:
+        self.min_rows, self.totals_are_rows, self.result_table = min_rows, totals_are_rows, result_table
+        self.outline, self.rows = outline, rows
+        self.header: str | None = None
+        self.table: list[str] = []
+
+    def read(self, lines: list[str]) -> None:
+        self.header = None
+        for index, line in enumerate(lines):
+            following = lines[index + 1] if index + 1 < len(lines) else None
+            kind = self.kind(line, following)
+            if kind == "row":
+                self.table.append(line)
+                continue
+            if kind == "end":
+                self.close()
+                self.header = None
+            elif kind == "header":
+                self.header = line
+            self.outline.append(line)
+        self.close()
+
+    def kind(self, line: str, following: str | None) -> str:
+        """end (not a table line), header, row (a data row), or text (a rule, a total, an empty row)."""
+        if not line.startswith("|"):
+            return "end"
+        rule = line.startswith("|---")
+        if self.result_table is not None and self.header is not None and not rule:
+            return "row" if line.strip("| ").strip() else "text"
+        if self.header is None and following is not None and following.startswith("|---"):
+            return "header"
+        numbered = any(c.isdigit() for c in line)
+        if not rule and numbered and (self.totals_are_rows or not SUMMARY_ROW.search(line)):
+            return "row"
+        return "text"
+
+    def close(self) -> None:
+        if self.result_table is not None:
+            keep = bool(self.table) and self.header is not None and bool(self.result_table.search(self.header))
+        else:
+            keep = len(self.table) >= self.min_rows
+        if keep:
+            self.rows.extend((self.header, row) for row in self.table)
+            self.outline.append(f"[{len(self.table)} table rows read separately]")
+        else:
+            self.outline.extend(self.table)
+        self.table.clear()
+
 class DocumentAnalyzer:
     """The Pydantic AI agents that classify a parsed document and extract its details.
 
@@ -353,42 +408,10 @@ class DocumentAnalyzer:
         """
         outline: list[str] = []
         rows: list[tuple[str | None, str]] = []
+        tables = PageTables(cls.MIN_TABLE_ROWS, totals_are_rows, result_table, outline, rows)
         for number, page in enumerate(content.page_texts, start=1):
             outline.append(f"--- Page {number} ---")
-            lines = page.strip().splitlines()
-            header, table = None, []
-
-            def close_table() -> None:
-                if result_table is not None:
-                    keep = bool(table) and header is not None and bool(result_table.search(header))
-                else:
-                    keep = len(table) >= cls.MIN_TABLE_ROWS
-                if keep:
-                    rows.extend((header, row) for row in table)
-                    outline.append(f"[{len(table)} table rows read separately]")
-                else:
-                    outline.extend(table)
-                table.clear()
-
-            for index, line in enumerate(lines):
-                if not line.startswith("|"):
-                    close_table()
-                    header = None
-                elif result_table is not None and header is not None and not line.startswith("|---"):
-                    if line.strip("| ").strip():
-                        table.append(line)
-                        continue
-                elif header is None and index + 1 < len(lines) and lines[index + 1].startswith("|---"):
-                    header = line
-                elif (
-                    not line.startswith("|---")
-                    and any(c.isdigit() for c in line)
-                    and (totals_are_rows or not SUMMARY_ROW.search(line))
-                ):
-                    table.append(line)
-                    continue
-                outline.append(line)
-            close_table()
+            tables.read(page.strip().splitlines())
         return "\n".join(outline), rows
 
     @classmethod

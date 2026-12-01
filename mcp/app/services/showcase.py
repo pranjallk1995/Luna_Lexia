@@ -120,22 +120,28 @@ class ShowcaseSorter:
             visited[nearest] = True
         return path
 
+    @staticmethod
+    def improve(path: list[int], similarity: np.ndarray) -> bool:
+        """One 2-opt pass over the path; whether it reversed any stretch."""
+        size = len(path)
+        improved = False
+        for i in range(1, size - 1):
+            for j in range(i + 1, size):
+                before = similarity[path[i - 1], path[i]]
+                after = similarity[path[i - 1], path[j]]
+                if j + 1 < size:
+                    before += similarity[path[j], path[j + 1]]
+                    after += similarity[path[i], path[j + 1]]
+                if after > before + 1e-9:
+                    path[i : j + 1] = reversed(path[i : j + 1])
+                    improved = True
+        return improved
+
     @classmethod
     def smoothed(cls, path: list[int], similarity: np.ndarray) -> list[int]:
         """Reverse stretches of the path (2-opt) while that raises the total neighbor similarity."""
         size = len(path)
         for _ in range(cls.MAX_SMOOTHING_PASSES):
-            improved = False
-            for i in range(1, size - 1):
-                for j in range(i + 1, size):
-                    before = similarity[path[i - 1], path[i]]
-                    after = similarity[path[i - 1], path[j]]
-                    if j + 1 < size:
-                        before += similarity[path[j], path[j + 1]]
-                        after += similarity[path[i], path[j + 1]]
-                    if after > before + 1e-9:
-                        path[i : j + 1] = reversed(path[i : j + 1])
-                        improved = True
-            if not improved:
+            if not cls.improve(path, similarity):
                 break
         return path

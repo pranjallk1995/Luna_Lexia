@@ -103,21 +103,31 @@ class DocumentPayloadDecoder:
     def office_format(cls, data: bytes) -> str | None:
         """Return ``DOCX``, ``DOC``, ``XLSX``, or ``XLS`` for Word and Excel bytes, else None."""
         if data.startswith(ZIP_SIGNATURE):
-            try:
-                with zipfile.ZipFile(BytesIO(data)) as archive:
-                    names = set(archive.namelist())
-            except zipfile.BadZipFile:
-                return None
-            if "word/document.xml" in names:
-                return "DOCX"
-            return "XLSX" if "xl/workbook.xml" in names else None
+            return cls.zipped_office_format(data)
         if data.startswith(OLE_SIGNATURE):
-            if "EncryptedPackage".encode("utf-16-le") in data:
-                raise ValueError(cls.PROTECTED_OFFICE_MESSAGE)
-            if "WordDocument".encode("utf-16-le") in data:
-                return "DOC"
-            if "Workbook".encode("utf-16-le") in data or "Book".encode("utf-16-le") in data:
-                return "XLS"
+            return cls.legacy_office_format(data)
+        return None
+
+    @staticmethod
+    def zipped_office_format(data: bytes) -> str | None:
+        try:
+            with zipfile.ZipFile(BytesIO(data)) as archive:
+                names = set(archive.namelist())
+        except zipfile.BadZipFile:
+            return None
+        if "word/document.xml" in names:
+            return "DOCX"
+        return "XLSX" if "xl/workbook.xml" in names else None
+
+    @classmethod
+    def legacy_office_format(cls, data: bytes) -> str | None:
+        """Word 97 and Excel 97 files, told apart by their streams' names."""
+        if "EncryptedPackage".encode("utf-16-le") in data:
+            raise ValueError(cls.PROTECTED_OFFICE_MESSAGE)
+        if "WordDocument".encode("utf-16-le") in data:
+            return "DOC"
+        if "Workbook".encode("utf-16-le") in data or "Book".encode("utf-16-le") in data:
+            return "XLS"
         return None
 
     def detect_format(self, data: bytes) -> str:
@@ -154,6 +164,17 @@ class DocumentPayloadDecoder:
         path = Path(name)
         return str(path.with_suffix(".pdf")) if path.suffix.lower() in self.OFFICE_EXTENSIONS else name
 
+    def with_saved_passwords(self, data: bytes, doc_type: str | None) -> tuple[bytes | None, int]:
+        """The PDF opened with one of the saved passwords, those for ``doc_type`` first; and how many were tried."""
+        tried = 0
+        for row, candidate in self.keyring.candidates(doc_type):
+            tried += 1
+            opened = self.opened(data, candidate)
+            if opened is not None:
+                self.keyring.worked(row)
+                return opened, tried
+        return None, tried
+
     def unlock(self, data: bytes, password: str | None = None, doc_type: str | None = None,
                saved: bool = True) -> bytes:
         """Return PDF bytes that open without a password, verifying the PDF on the way.
@@ -176,12 +197,9 @@ class DocumentPayloadDecoder:
                 return opened
         tried = 0
         if saved and self.keyring is not None:
-            for row, candidate in self.keyring.candidates(doc_type):
-                tried += 1
-                opened = self.opened(data, candidate)
-                if opened is not None:
-                    self.keyring.worked(row)
-                    return opened
+            opened, tried = self.with_saved_passwords(data, doc_type)
+            if opened is not None:
+                return opened
         also = ""
         if tried:
             also = f" None of your {tried} saved password{'s' if tried != 1 else ''} opened it either."

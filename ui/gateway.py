@@ -282,26 +282,37 @@ class UIGateway:
 
     # Saved passwords: showing, changing, or deleting one takes the PIN every time
 
+    @staticmethod
+    async def json_object(request: Request) -> dict | None:
+        try:
+            payload = await request.json()
+        except ValueError:
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    async def pin_rejection(self, request: Request, pin: str) -> Response | None:
+        """None when the PIN is right; otherwise the answer to send instead."""
+        if not pin:
+            return JSONResponse({"error": "Enter your PIN to confirm."}, status_code=400)
+        try:
+            status, answer = await self.pin.check(self.token(request), pin)
+        except httpx.HTTPError:
+            # Not a 5xx: Cloudflare would show its own error page instead of this message.
+            return JSONResponse({"error": SENTIA_AWAY}, status_code=409)
+        if status != 200:
+            return JSONResponse({"error": "Wrong PIN.", **answer}, status_code=status)
+        return None
+
     def pin_confirmed(self, method: str, backend_path: str, *, secret: bool = False):
         """Check the PIN sent with the request, then send the rest of it to ``backend_path``."""
 
         async def endpoint(request: Request) -> Response:
-            try:
-                payload = await request.json()
-                if not isinstance(payload, dict):
-                    raise ValueError
-            except ValueError:
+            payload = await self.json_object(request)
+            if payload is None:
                 return JSONResponse({"error": "Send the PIN as JSON."}, status_code=400)
-            pin = str(payload.pop("pin", "") or "")[:32]
-            if not pin:
-                return JSONResponse({"error": "Enter your PIN to confirm."}, status_code=400)
-            try:
-                status, answer = await self.pin.check(self.token(request), pin)
-            except httpx.HTTPError:
-                # Not a 5xx: Cloudflare would show its own error page instead of this message.
-                return JSONResponse({"error": SENTIA_AWAY}, status_code=409)
-            if status != 200:
-                return JSONResponse({"error": "Wrong PIN.", **answer}, status_code=status)
+            rejection = await self.pin_rejection(request, str(payload.pop("pin", "") or "")[:32])
+            if rejection is not None:
+                return rejection
             path = backend_path.format(password_id=request.path_params["password_id"])
             try:
                 response = await self.backend.request(

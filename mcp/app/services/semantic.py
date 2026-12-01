@@ -171,6 +171,25 @@ class SemanticIndex:
 
     # Indexing
 
+    def embed(self, document: dict[str, Any]) -> bool:
+        """Embed one document's passages; False when it could not be embedded."""
+        try:
+            passages = self.chunker.passages(document)
+            vectors = self.embedder.passages([self.chunker.embedding_input(document, passage) for passage in passages])
+            self.chunks.replace(
+                str(document["document_id"]),
+                document["fingerprint"],
+                self.tag,
+                [(passage.page, passage.content, vector) for passage, vector in zip(passages, vectors)],
+            )
+        except (httpx.HTTPError, ValueError) as error:
+            self.last_error = f"{document['name']}: {error}"[:500]
+            logger.warning("Could not embed %s: %s", document["name"], error)
+            return False
+        if self.showcase:
+            self.showcase.place(document["name"])
+        return True
+
     def sync(self) -> dict[str, Any]:
         """Embed documents whose passages are missing or out of date, a batch at a time."""
         embedded, failed = [], []
@@ -180,24 +199,7 @@ class SemanticIndex:
             if not pending:
                 break
             for document in pending:
-                try:
-                    passages = self.chunker.passages(document)
-                    vectors = self.embedder.passages(
-                        [self.chunker.embedding_input(document, passage) for passage in passages]
-                    )
-                    self.chunks.replace(
-                        str(document["document_id"]),
-                        document["fingerprint"],
-                        self.tag,
-                        [(passage.page, passage.content, vector) for passage, vector in zip(passages, vectors)],
-                    )
-                    embedded.append(document["name"])
-                    if self.showcase:
-                        self.showcase.place(document["name"])
-                except (httpx.HTTPError, ValueError) as error:
-                    self.last_error = f"{document['name']}: {error}"[:500]
-                    logger.warning("Could not embed %s: %s", document["name"], error)
-                    failed.append(document["name"])
+                (embedded if self.embed(document) else failed).append(document["name"])
             if failed and len(failed) >= len(pending):
                 break  # Everything left is failing, most likely Ollama; retry on the next poll.
         if embedded and not failed:

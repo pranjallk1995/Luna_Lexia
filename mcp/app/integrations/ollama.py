@@ -73,6 +73,22 @@ class OllamaChat:
         return FunctionModel(self.respond, model_name=f"ollama:{self.model}")
 
     @staticmethod
+    def part_message(part: Any) -> dict[str, Any] | None:
+        """One part of a request as a chat message: a system prompt, a user prompt with its images, or a retry."""
+        if isinstance(part, SystemPromptPart):
+            return {"role": "system", "content": part.content}
+        if isinstance(part, (RetryPromptPart, RetryFeedbackPart)):
+            return {"role": "user", "content": part.model_response()}
+        if not isinstance(part, UserPromptPart):
+            return None
+        items = [part.content] if isinstance(part.content, str) else list(part.content)
+        entry: dict[str, Any] = {"role": "user", "content": "\n\n".join(item for item in items if isinstance(item, str))}
+        images = [item.data for item in items if isinstance(item, BinaryContent) and item.is_image]
+        if images:
+            entry["images"] = [base64.b64encode(image).decode("ascii") for image in images]
+        return entry
+
+    @staticmethod
     def messages(history: list[ModelMessage], instructions: str | None) -> list[dict[str, Any]]:
         """Flatten requests, replies, and validation-retry prompts into chat messages."""
         chat: list[dict[str, Any]] = [{"role": "system", "content": instructions}] if instructions else []
@@ -81,21 +97,7 @@ class OllamaChat:
                 text = "".join(part.content for part in message.parts if isinstance(part, TextPart))
                 chat.append({"role": "assistant", "content": text})
                 continue
-            for part in message.parts:
-                if isinstance(part, SystemPromptPart):
-                    chat.append({"role": "system", "content": part.content})
-                elif isinstance(part, UserPromptPart):
-                    items = [part.content] if isinstance(part.content, str) else list(part.content)
-                    entry: dict[str, Any] = {
-                        "role": "user",
-                        "content": "\n\n".join(item for item in items if isinstance(item, str)),
-                    }
-                    images = [item.data for item in items if isinstance(item, BinaryContent) and item.is_image]
-                    if images:
-                        entry["images"] = [base64.b64encode(image).decode("ascii") for image in images]
-                    chat.append(entry)
-                elif isinstance(part, (RetryPromptPart, RetryFeedbackPart)):
-                    chat.append({"role": "user", "content": part.model_response()})
+            chat += [entry for entry in map(OllamaChat.part_message, message.parts) if entry]
         return chat
 
     def respond(self, history: list[ModelMessage], info: AgentInfo) -> ModelResponse:

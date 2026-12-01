@@ -243,23 +243,25 @@ class DocumentIndexer:
             existing = indexed.get(path.name)
             if wanted and path.name not in wanted:
                 continue
-            if doc_types and (existing is None or existing["doc_type"] not in doc_types):
+            if doc_types and (existing or {}).get("doc_type") not in doc_types:
                 continue
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if self.is_current(existing, digest) and not include_current:
                 continue
-            if existing is None:
-                reason = "not indexed"
-            elif existing["content_sha256"] != digest:
-                reason = "file changed"
-            elif existing["analysis_model"] != self.analyzer.model:
-                reason = f"analyzed by {existing['analysis_model']}"
-            elif existing["schema_version"] != SCHEMA_VERSION:
-                reason = f"schema version {existing['schema_version']}"
-            else:
-                reason = "requested"
+            reason = self.reanalysis_reason(existing, digest)
             chosen.append({"name": path.name, "doc_type": existing["doc_type"] if existing else None, "reason": reason})
         return chosen
+
+    def reanalysis_reason(self, existing: Row | None, digest: str) -> str:
+        if existing is None:
+            return "not indexed"
+        if existing["content_sha256"] != digest:
+            return "file changed"
+        if existing["analysis_model"] != self.analyzer.model:
+            return f"analyzed by {existing['analysis_model']}"
+        if existing["schema_version"] != SCHEMA_VERSION:
+            return f"schema version {existing['schema_version']}"
+        return "requested"
 
     def prefetch(self, name: str) -> None:
         """Start parsing a stored file that is about to be analyzed again."""
@@ -359,6 +361,18 @@ class DocumentCollectionService:
             hidden=self.HIDDEN,
         )
 
+    @staticmethod
+    def nested(supplied: dict | list, saved: Any, path: str) -> list[tuple[Any, Any, str]]:
+        """Each value inside an edited object or list, with what was saved there and where it is."""
+        if isinstance(supplied, dict):
+            inside = saved if isinstance(saved, dict) else {}
+            return [(value, inside.get(key), f"{path}.{key}" if path else key) for key, value in supplied.items()]
+        inside = saved if isinstance(saved, list) else []
+        return [
+            (value, inside[index] if index < len(inside) else None, f"{path}[{index + 1}]")
+            for index, value in enumerate(supplied)
+        ]
+
     @classmethod
     def require_understood(cls, supplied: Any, saved: Any, path: str = "") -> None:
         """Reject an edit whose value the schema could not read, instead of storing null.
@@ -366,14 +380,9 @@ class DocumentCollectionService:
         Model output is parsed leniently (an unreadable date becomes null), but a
         value a person typed must not silently disappear.
         """
-        if isinstance(supplied, dict):
-            for key, value in supplied.items():
-                inner = saved.get(key) if isinstance(saved, dict) else None
-                cls.require_understood(value, inner, f"{path}.{key}" if path else key)
-        elif isinstance(supplied, list):
-            for index, value in enumerate(supplied):
-                inner = saved[index] if isinstance(saved, list) and index < len(saved) else None
-                cls.require_understood(value, inner, f"{path}[{index + 1}]")
+        if isinstance(supplied, (dict, list)):
+            for value, inner, where in cls.nested(supplied, saved, path):
+                cls.require_understood(value, inner, where)
         elif supplied not in (None, "") and saved is None:
             raise ValueError(
                 f"{path}: {supplied!r} could not be read. Dates look like 31/03/2025 or 2025-03-31, "

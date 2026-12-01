@@ -74,6 +74,20 @@ class FileImporter:
         self._ahead: dict[tuple[str, int | None], Future] = {}
         self._fetcher = ThreadPoolExecutor(1, thread_name_prefix="lexia-import-ahead")
 
+    def check_importable(self, item: dict[str, Any], file: Any) -> None:
+        """Refuse a Drive file that is not a document, or was imported before unchanged."""
+        if not file.importable:
+            raise ImportSkipped("unsupported", f"{file.mime_type} files are not imported; Lexia stores PDFs, images, and Word and Excel files.")
+        if not item.get("password") and self.imports.already_imported("drive", file.file_id, file.version):
+            raise ImportSkipped("skipped")
+
+    def prefetch(self, job_id: str, upcoming: dict[str, Any] | None, drive: DriveClient | None) -> None:
+        """Start downloading the next item while this one is analyzed."""
+        if upcoming is not None:
+            self._ahead[(job_id, upcoming.get("position"))] = self._fetcher.submit(
+                contextvars.copy_context().run, self.fetch_ahead, upcoming, drive
+            )
+
     def run(
         self, item: dict[str, Any], job_id: str, drive: DriveClient | None, upcoming: dict[str, Any] | None = None
     ) -> str:
@@ -88,15 +102,9 @@ class FileImporter:
                     raise ImportSkipped("failed", "Google Drive is not connected.")
                 file = self.drive_file(item, drive)
                 name = item.get("name") or file.upload_name
-                if not file.importable:
-                    raise ImportSkipped("unsupported", f"{file.mime_type} files are not imported; Lexia stores PDFs, images, and Word and Excel files.")
-                if not item.get("password") and self.imports.already_imported("drive", file.file_id, file.version):
-                    raise ImportSkipped("skipped")
+                self.check_importable(item, file)
             data, name = fetched or self.download(item, file, drive, name)
-            if upcoming is not None:
-                self._ahead[(job_id, upcoming.get("position"))] = self._fetcher.submit(
-                    contextvars.copy_context().run, self.fetch_ahead, upcoming, drive
-                )
+            self.prefetch(job_id, upcoming, drive)
             outcome, document_name, error = *self.upload(item, name, data), None
         except ImportSkipped as stop:
             outcome, document_name, error = stop.outcome, None, stop.error
@@ -328,35 +336,44 @@ class ImportJobs:
         finally:
             self.files.forget(job_id)
 
+    def _list(self, job_id: str, request: dict[str, Any], drive: DriveClient | None) -> dict[str, Any] | None:
+        """List a new job's files, which then replace its request; None when listing failed."""
+        self.imports.update_job(job_id, status="listing", started=True)
+        try:
+            listed = {"items": self.plan_gmail(request) if "gmail_query" in request else self.plan(request, drive)}
+        except Exception as error:  # noqa: BLE001 - recorded on the job
+            # Kept so a retry can list the folder again.
+            self.imports.update_job(
+                job_id, status="failed", error=str(error)[:1000], request={"rerun": request}, finished=True
+            )
+            return None
+        # The listed files replace the request, so a resume never lists the folder again.
+        self.imports.update_job(job_id, request=listed)
+        return listed
+
+    def _run_item(self, job_id: str, items: list[dict[str, Any]], position: int, drive: DriveClient | None) -> None:
+        item = items[position]
+        self.imports.update_job(job_id, current_item=self.item_name(item))
+        upcoming = {**items[position + 1], "position": position + 1} if position + 1 < len(items) else None
+        try:
+            self.files.run({**item, "position": position}, job_id, drive, upcoming)
+        except Exception as error:  # noqa: BLE001 - one bad file never stops the job
+            logger.exception("Import item failed")
+            self.imports.record_item(job_id, {"source": "unknown", "name": str(item.get("name") or "?"),
+                                              "outcome": "failed", "error": str(error)[:500], "position": position})
+
     def _work(self, job_id: str) -> None:
         """Start a job, or continue it past the files it already recorded."""
         request, drive = self.imports.job_request(job_id) or {}, self.drive_provider()
         if "items" not in request:
-            self.imports.update_job(job_id, status="listing", started=True)
-            try:
-                listed = {"items": self.plan_gmail(request) if "gmail_query" in request else self.plan(request, drive)}
-            except Exception as error:  # noqa: BLE001 - recorded on the job
-                # Kept so a retry can list the folder again.
-                self.imports.update_job(
-                    job_id, status="failed", error=str(error)[:1000], request={"rerun": request}, finished=True
-                )
+            request = self._list(job_id, request, drive)
+            if request is None:
                 return
-            request = listed
-            # The listed files replace the request, so a resume never lists the folder again.
-            self.imports.update_job(job_id, request=request)
         items = request["items"]
         self.imports.update_job(job_id, status="running", total=len(items), started=True)
         for position, item in enumerate(items):
-            if self.imports.item_recorded(job_id, position):
-                continue
-            self.imports.update_job(job_id, current_item=self.item_name(item))
-            upcoming = {**items[position + 1], "position": position + 1} if position + 1 < len(items) else None
-            try:
-                self.files.run({**item, "position": position}, job_id, drive, upcoming)
-            except Exception as error:  # noqa: BLE001 - one bad file never stops the job
-                logger.exception("Import item failed")
-                self.imports.record_item(job_id, {"source": "unknown", "name": str(item.get("name") or "?"),
-                                                  "outcome": "failed", "error": str(error)[:500], "position": position})
+            if not self.imports.item_recorded(job_id, position):
+                self._run_item(job_id, items, position, drive)
         # The request may hold Base64 uploads, so only the failed files' items are
         # kept, for a retry.
         failed = [

@@ -102,22 +102,30 @@ class DocumentSourceResolver:
                 self.validate_public_https_url(current)
                 with client.stream("GET", current) as response:
                     if response.is_redirect:
-                        if redirect_count == self.max_redirects:
-                            raise ValueError("document_url redirected too many times.")
-                        location = response.headers.get("location")
-                        if not location:
-                            raise ValueError("document_url returned an invalid redirect.")
-                        current = str(response.url.join(location))
+                        current = self._next_hop(response, redirect_count)
                         continue
-                    response.raise_for_status()
-                    if response.headers.get("content-type", "").casefold().startswith("text/html"):
-                        raise ValueError("document_url returned a web page, not a document file.")
-                    data = bytearray()
-                    for chunk in response.iter_bytes():
-                        data.extend(chunk)
-                        if len(data) > self.max_bytes:
-                            raise ValueError("Document content exceeds the 50 MiB limit.")
-                    if not data:
-                        raise ValueError("document_url returned an empty file.")
-                    return bytes(data), current
+                    return self._body(response), current
         raise ValueError("document_url could not be downloaded.")
+
+    def _next_hop(self, response: httpx.Response, redirect_count: int) -> str:
+        """Where a redirect points, once it is allowed."""
+        if redirect_count == self.max_redirects:
+            raise ValueError("document_url redirected too many times.")
+        location = response.headers.get("location")
+        if not location:
+            raise ValueError("document_url returned an invalid redirect.")
+        return str(response.url.join(location))
+
+    def _body(self, response: httpx.Response) -> bytes:
+        """The downloaded file, refused when it is a web page, too big, or empty."""
+        response.raise_for_status()
+        if response.headers.get("content-type", "").casefold().startswith("text/html"):
+            raise ValueError("document_url returned a web page, not a document file.")
+        data = bytearray()
+        for chunk in response.iter_bytes():
+            data.extend(chunk)
+            if len(data) > self.max_bytes:
+                raise ValueError("Document content exceeds the 50 MiB limit.")
+        if not data:
+            raise ValueError("document_url returned an empty file.")
+        return bytes(data)
