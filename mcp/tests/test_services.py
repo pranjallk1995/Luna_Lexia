@@ -39,7 +39,6 @@ class LexiaServiceTestCase(unittest.TestCase):
         self.repository = FakeDocumentRepository()
         self.config = AppConfig(
             document_dir=self.root.parent,
-            database_url="postgresql://test",
             ollama_url="http://ollama:11434",
             document_model="test-model",
             public_base_url="https://lexia.example.test/vault",
@@ -101,7 +100,7 @@ class IngestTests(LexiaServiceTestCase):
         self.assertFalse((self.root / "march.jpg").exists())
 
     def test_ingest_rolls_file_back_when_metadata_persistence_fails(self):
-        self.repository.upsert = lambda record, base: (_ for _ in ()).throw(
+        self.repository.upsert = lambda record: (_ for _ in ()).throw(
             RuntimeError("database unavailable")
         )
         with self.assertRaises(RuntimeError):

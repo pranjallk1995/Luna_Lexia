@@ -35,6 +35,7 @@ RUN apt-get update \
 
 COPY app ./app
 COPY tests ./tests
+COPY scripts ./scripts
 
 EXPOSE 8000
 

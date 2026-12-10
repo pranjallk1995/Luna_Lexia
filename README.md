@@ -28,6 +28,9 @@ building a spending analysis through Lexia's tools. Select it for the sharper vi
 - **Checks them:** net pay against gross minus deductions, balances against transactions, totals against lines.
   Anything that doesn't add up is flagged for review.
 - **Search by words or meaning**, and ask questions answered from your own documents, with sources.
+- **A graph of what's in them:** extracted details live in a Neo4j graph, every transaction linked to who it was
+  with and every lab result to its test, so "which payment recurs and costs the most" is one query. Look around
+  in Neo4j Browser at <http://localhost:19474>.
 - **Never the same document twice:** a statement downloaded again, with other bytes but the same text, is
   recognised; your assistant can check before adding one.
 - **Browse and correct:** sort by relevance, date, size or name; favourite, hide, rename, and edit any extracted field.
@@ -41,8 +44,8 @@ The full list of types, with what each extracts and checks, is in
 
 ## Quickstart
 
-Lexia runs on [Luna Sentia](https://github.com/pranjallk1995/Luna_Sentia), which provides its database, model and
-sign-in. On one machine you need no `.env`:
+Lexia runs on [Luna Sentia](https://github.com/pranjallk1995/Luna_Sentia), which provides its model and sign-in;
+Lexia brings its own graph database (Neo4j). On one machine you need no `.env`:
 
 ```sh
 git clone https://github.com/pranjallk1995/Luna_Sentia.git
@@ -79,7 +82,7 @@ The [wiki](https://github.com/pranjallk1995/Luna_Lexia/wiki) has the full refere
 | [Home](https://github.com/pranjallk1995/Luna_Lexia/wiki) | Every feature and the web UI in detail |
 | [Getting started](https://github.com/pranjallk1995/Luna_Lexia/wiki/Getting-Started) | Setup, `.env`, sign-in, Google Drive and Gmail |
 | [MCP tools](https://github.com/pranjallk1995/Luna_Lexia/wiki/MCP-Tools) | Every tool your assistant can call |
-| [Architecture](https://github.com/pranjallk1995/Luna_Lexia/wiki/Architecture) | How a document is processed, document types, search, model, data model and database diagram |
+| [Architecture](https://github.com/pranjallk1995/Luna_Lexia/wiki/Architecture) | How a document is processed, document types, search, model, and the graph data model |
 | [Development](https://github.com/pranjallk1995/Luna_Lexia/wiki/Development) | Project structure, schemas, tests, model evaluations |
 
 The UI follows the shared [Luna UI style guide](https://github.com/pranjallk1995/Luna_Sentia/blob/main/UI_STYLE_GUIDE.md) in Luna Sentia.

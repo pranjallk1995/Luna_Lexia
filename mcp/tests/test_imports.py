@@ -162,7 +162,6 @@ class ImportTestCase(ImportTestCaseHelpers, unittest.TestCase):
         self.repository = FakeDocumentRepository()
         config = AppConfig(
             document_dir=self.root.parent,
-            database_url="postgresql://test",
             ollama_url="http://ollama:11434",
             document_model="test-model",
             public_base_url="https://lexia.example.test",
@@ -395,7 +394,7 @@ class TransportTests(ImportTestCase):
 
 class DriveConfigTests(unittest.TestCase):
     def test_google_client_comes_from_the_environment(self) -> None:
-        required = {"DATABASE_URL": "postgresql://db/lexia", "LUNALEXIA_API_TOKEN": "t" * 32}
+        required = {"LUNALEXIA_API_TOKEN": "t" * 32}
         with patch.dict(os.environ, required | {"GOOGLE_CLIENT_ID": " id.apps ", "GOOGLE_CLIENT_SECRET": "shh"}, clear=True):
             config = AppConfig.from_env()
         self.assertEqual((config.google_client_id, config.google_client_secret), ("id.apps", "shh"))

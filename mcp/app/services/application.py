@@ -210,7 +210,7 @@ class DocumentIndexer:
             hidden=hidden,
             text_fingerprint=text_fingerprint(data),
         )
-        stored = self.documents.upsert(record, self.urls.repository.get())
+        stored = self.documents.upsert(record)
         if self.lab_tests is not None and analysis.doc_type == "health_report":
             self.lab_tests.explain_in_background((analysis.extracted or {}).get("results") or [])
         return stored
@@ -1050,6 +1050,8 @@ class LexiaService:
         self.passwords: Any = None
         # Set by the composition root: what each lab test measures (services/lab_tests.py).
         self.lab_tests: Any = None
+        # Set by the composition root: spending across bank and card statements, from the graph (SpendingRepository).
+        self.spending: Any = None
         # Background re-analysis of stored documents, e.g. after a model change.
         self.reanalysis = tenancy.PerUser(lambda: Reanalysis(indexer))
 

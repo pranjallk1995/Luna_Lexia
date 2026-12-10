@@ -75,10 +75,12 @@ class AppConfig:
     DOWNLOAD_LEFTOVER_GRACE_SECONDS: ClassVar[int] = 60 * 60
 
     document_dir: Path
-    database_url: str
     ollama_url: str
     document_model: str
     public_base_url: str = ""
+    # The Neo4j graph that holds every person's documents, their extracted details, and passages.
+    graph_url: str = "bolt://luna-lexia-graph:7687"
+    graph_password: str = "lunalexia-dev"
     api_token: str = ""
     # Lets Luna Socia add documents (POST /api/companion/documents) and nothing else: LUNALEXIA_COMPANION_TOKEN,
     # the same value in Luna_Socia/.env. Blank turns the route off.
@@ -178,8 +180,8 @@ class AppConfig:
     @classmethod
     def from_env(cls) -> "AppConfig":
         """Build and validate backend configuration from the environment."""
-        database_url = os.getenv("DATABASE_URL", "").strip()
-        refuse(not database_url, "DATABASE_URL is required.")
+        graph_url = os.getenv("GRAPH_URL", "bolt://luna-lexia-graph:7687").strip()
+        refuse(urlparse(graph_url).scheme not in {"bolt", "neo4j"}, "GRAPH_URL must be a bolt:// or neo4j:// URL.")
         ollama_url = os.getenv("OLLAMA_URL", "http://luna-sentia-ollama:11434").rstrip("/")
         parsed = urlparse(ollama_url)
         refuse(parsed.scheme not in {"http", "https"} or not parsed.netloc, "OLLAMA_URL must be a valid HTTP(S) URL.")
@@ -220,7 +222,8 @@ class AppConfig:
             token_encryption_key=cls.derive_encryption_key(api_token),
             mcp_public_url=mcp_public_url,
             document_dir=Path(os.getenv("DOCUMENT_DIR", "/data/documents")),
-            database_url=database_url,
+            graph_url=graph_url,
+            graph_password=os.getenv("GRAPH_PASSWORD", "lunalexia-dev"),
             ollama_url=ollama_url,
             document_model=document_model,
             page_images_with_text=page_images_with_text == "true",

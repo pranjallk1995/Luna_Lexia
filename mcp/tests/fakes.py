@@ -38,6 +38,8 @@ class FakeDocumentRepository:
 
     def __init__(self) -> None:
         self.rows = {}
+        # Set by FakePublicURLRepository, as the graph derives document URLs from the person's base URL.
+        self.public_base_url = ""
 
     @staticmethod
     def public(row):
@@ -47,7 +49,8 @@ class FakeDocumentRepository:
     def in_order(rows):
         return sorted(rows, key=lambda row: (row.get("showcase_rank") is not None, row.get("showcase_rank") or 0))
 
-    def upsert(self, record, public_base_url):
+    def upsert(self, record):
+        public_base_url = self.public_base_url
         previous = self.rows.get(record.name, {})
         document_id = previous.get("document_id", f"doc-{len(self.rows) + 1}")
         values = asdict(record)
@@ -229,6 +232,7 @@ class FakePublicURLRepository:
         return self._regenerate()
 
     def _regenerate(self):
+        self.documents.public_base_url = self.base_url
         for row in self.documents.rows.values():
             row["public_url"] = f"{self.base_url}{PUBLIC_DOCUMENT_PATH}{row['document_id']}"
         return len(self.documents.rows)

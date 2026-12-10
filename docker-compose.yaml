@@ -1,7 +1,7 @@
 services:
   mcp:
     build: ./mcp
-    image: ghcr.io/pranjallk1995/luna-lexia-mcp:${LUNA_IMAGE_TAG:-v2.5.3}
+    image: ghcr.io/pranjallk1995/luna-lexia-mcp:${LUNA_IMAGE_TAG:-v3.0.0}
     working_dir: /workspace/mcp
     restart: unless-stopped
     # Docling's layout, table, and OCR models run on the GPU (DOCLING_DEVICE=auto picks
@@ -10,7 +10,8 @@ services:
     environment:
       LUNA_SSO_URL: ${LUNA_SSO_URL:-http://localhost:19001}
       LUNA_SSO_INTERNAL_URL: ${LUNA_SSO_INTERNAL_URL:-http://luna-sentia-auth:8000}
-      DATABASE_URL: postgresql://lunalexia:${POSTGRES_PASSWORD:-lunalexia-dev}@luna-sentia-db:5432/lunalexia
+      GRAPH_URL: bolt://luna-lexia-graph:7687
+      GRAPH_PASSWORD: ${GRAPH_PASSWORD:-lunalexia-dev}
       DOCUMENT_DIR: /data/documents
       OLLAMA_URL: ${OLLAMA_URL:-http://luna-sentia-ollama:11434}
       DOCUMENT_MODEL: ${DOCUMENT_MODEL:-huihui_ai/qwen3-vl-abliterated:8b-instruct}
@@ -59,10 +60,41 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    depends_on:
+      graph:
+        condition: service_healthy
+
+  # Every person's documents, their extracted details as linked facts, and the passages semantic search embeds.
+  # Neo4j Browser: http://localhost:19474 (user neo4j, GRAPH_PASSWORD).
+  graph:
+    image: neo4j:5.26.35-community
+    restart: unless-stopped
+    environment:
+      # The password only takes effect when the graph is first created; see the README to change it later.
+      NEO4J_AUTH: neo4j/${GRAPH_PASSWORD:-lunalexia-dev}
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1g
+      NEO4J_server_memory_pagecache_size: 512m
+      NEO4J_server_bolt_advertised__address: localhost:19687
+    ports:
+      - "127.0.0.1:19474:7474"
+      - "127.0.0.1:19687:7687"
+    volumes:
+      - graph_data:/data
+    networks:
+      sentia_network:
+        aliases:
+          - luna-lexia-graph
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7474"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
   ui:
     build: ./ui
-    image: ghcr.io/pranjallk1995/luna-lexia-ui:${LUNA_IMAGE_TAG:-v2.5.3}
+    image: ghcr.io/pranjallk1995/luna-lexia-ui:${LUNA_IMAGE_TAG:-v3.0.0}
     working_dir: /workspace/ui
     restart: unless-stopped
     environment:
@@ -117,6 +149,8 @@ volumes:
     name: luna_lexia_document_data
   download_data:
     name: luna_lexia_download_data
+  graph_data:
+    name: luna_lexia_graph_data
 
 networks:
   sentia_network:

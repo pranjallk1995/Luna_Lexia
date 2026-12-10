@@ -190,6 +190,8 @@ class LexiaMCPTools:
         self._register_reanalysis_tools()
         if service.lab_tests is not None:
             self._register_lab_test_tools()
+        if service.spending is not None:
+            self._register_spending_tools()
 
     @staticmethod
     def content(result: PreviewResult) -> list:
@@ -504,6 +506,31 @@ class LexiaMCPTools:
         def stop_reanalysis() -> dict[str, Any]:
             """Stop the running re-analysis after the document in progress."""
             return reanalysis.stop()
+
+    def _register_spending_tools(self) -> None:
+        server, spending = self.server, self.service.spending
+
+        @server.tool()
+        async def spending_patterns(financial_year: str | None = None, limit: int = 10) -> dict[str, Any]:
+            """Where the money goes: recurring payments and the largest single payments.
+
+            Reads every visible bank and credit card statement's transactions from
+            Lexia's graph, where each transaction links to a counterparty (its
+            description without reference numbers and payment-rail words such as
+            UPI, NEFT, or the bank code: "UPI/DR/4123/SWIGGY/YESB" is Swiggy).
+            recurring lists counterparties paid more than once, the most spent on
+            first, with how many times, in how many months, the total, the largest
+            payment, the first and last dates, and the statements they came from.
+            largest lists single payments, biggest first. A payment listed in two
+            overlapping statements counts once. Pass financial_year ("2024-25") to
+            keep to one year. Hidden documents are never included.
+            """
+            limit = max(1, min(int(limit), 50))
+            return {
+                "financial_year": financial_year,
+                "recurring": await offload(spending.recurring, financial_year, limit),
+                "largest": await offload(spending.largest, financial_year, limit),
+            }
 
     def _register_lab_test_tools(self) -> None:
         server, lab_tests = self.server, self.service.lab_tests

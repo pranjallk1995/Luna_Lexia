@@ -4,8 +4,7 @@ import uvicorn
 
 from app.core import tenancy
 from app.core.config import AppConfig
-from app.data.database import Database
-from app.data.tenants import adopt_loose_files, remove_folder
+from app.data.graph import Graph, remove_folder
 from app.transport.luna_mcp import LunaMCP
 from app.data.repositories import (
     ChunkRepository,
@@ -14,6 +13,7 @@ from app.data.repositories import (
     LabTestRepository,
     PasswordRepository,
     PublicURLRepository,
+    SpendingRepository,
 )
 from app.integrations.drive import DriveOAuth
 from app.integrations.gmail import GmailOAuth
@@ -39,16 +39,14 @@ class LunaLexiaApplication:
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
-        self.database = Database(config.database_url)
-        self.database.initialize_schema()
-        self.database.initialize_semantic_schema(config.embedding_dimensions)
+        self.graph = Graph(config.graph_url, config.graph_password, config.embedding_dimensions)
+        self.graph.initialize()
         reader = DocumentReader()
-        adopt_loose_files(config.document_dir)
         with tenancy.acting_as(tenancy.OWNER):
             self.service = LexiaService.create(
                 config,
-                DocumentRepository(self.database),
-                PublicURLRepository(self.database),
+                DocumentRepository(self.graph),
+                PublicURLRepository(self.graph),
                 IdleDoclingParser(reader, config.max_stored_text_chars, config.docling_device),
                 DocumentAnalyzer(
                     OllamaChat(config.ollama_url, config.document_model, config.context_tokens),
@@ -59,21 +57,22 @@ class LunaLexiaApplication:
                 ),
             )
         # Public links are served by this backend, so a new person's start at its address.
-        self.database.tenants.after_create = lambda: self.service.urls.seed(config.mcp_public_url or config.public_base_url)
+        self.graph.tenants.after_create = lambda: self.service.urls.seed(config.mcp_public_url or config.public_base_url)
         sources = DocumentSourceResolver(
             self.service.visible.decoder, config.max_document_bytes, config.max_upload_redirects
         )
         # Saved passwords of locked PDFs, tried on every locked PDF uploaded or imported.
-        self.service.passwords = SavedPasswords(PasswordRepository(self.database), config.token_encryption_key)
+        self.service.passwords = SavedPasswords(PasswordRepository(self.graph), config.token_encryption_key)
         self.service.visible.decoder.keyring = self.service.passwords
         # What each lab test measures; the model explains a stored health report's new tests.
         self.service.lab_tests = LabTestService(
-            LabTestRepository(self.database),
+            LabTestRepository(self.graph),
             self.service.visible.documents,
             LabTestExplainer(OllamaChat(config.ollama_url, config.document_model, config.context_tokens)),
         )
         self.service.indexer.lab_tests = self.service.lab_tests
-        imports = ImportRepository(self.database)
+        self.service.spending = SpendingRepository(self.graph)
+        imports = ImportRepository(self.graph)
         password_finder = PasswordFinder(OllamaChat(config.ollama_url, config.document_model, config.context_tokens))
         jobs = ImportJobs(imports, FileImporter(self.service.visible, sources, imports, password_finder))
         self.service.imports = ImportService(
@@ -84,13 +83,13 @@ class LunaLexiaApplication:
             config.max_import_items,
             gmail_oauth=GmailOAuth(config.google_client_id, config.google_client_secret, config.gmail_redirect_uri, config.api_token),
         )
-        for user_id in self.database.tenants.users():
+        for user_id in self.graph.tenants.users():
             with tenancy.acting_as(user_id):
                 jobs.resume_unfinished()
                 # Reports stored before explanations existed, or whose explaining was cut short by a restart.
                 self.service.lab_tests.explain_stored_in_background()
         self.service.semantic = SemanticIndex(
-            ChunkRepository(self.database),
+            ChunkRepository(self.graph),
             OllamaEmbedder(config.ollama_url, config.embedding_model, config.embedding_dimensions),
             Chunker(config.chunk_chars, config.chunk_overlap_chars),
             config.ollama_url,
@@ -119,7 +118,7 @@ class LunaLexiaApplication:
 
     def remove_user(self, user_id: str) -> None:
         """Delete everything this person has in this app."""
-        self.database.tenants.remove(user_id)
+        self.graph.tenants.remove(user_id)
         remove_folder(self.config.document_dir, user_id)
         self.service.downloads.store.remove_user(user_id)
         self.service.reanalysis.forget(user_id)

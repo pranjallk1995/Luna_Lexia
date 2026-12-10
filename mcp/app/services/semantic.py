@@ -3,7 +3,7 @@
 Every document becomes passages: one overview (title, type, issuer, year,
 summary, and the extracted details) and overlapping windows of each page's
 parsed text. A background worker embeds them with Luna Sentia's embedding model
-into pgvector whenever a document's content changes. Search ranks passages by
+into Neo4j whenever a document's content changes. Search ranks passages by
 cosine similarity, by full-text match, or by both fused with Reciprocal Rank
 Fusion; ``ask`` hands the best passages to the local model to answer with
 citations. Hidden documents are never searched.
@@ -218,7 +218,7 @@ class SemanticIndex:
     def _loop(self) -> None:
         while True:
             try:
-                users = self.chunks.database.tenants.users()
+                users = self.chunks.graph.tenants.users()
             except Exception:  # noqa: BLE001 - the worker must survive a database outage
                 logger.exception("Could not list the people to embed for")
                 users = []
@@ -251,7 +251,7 @@ class SemanticIndex:
             "documents_indexed": counts["indexed"],
             "documents_pending": counts["documents"] - counts["indexed"],
             "passages": counts["chunks"],
-            "similarity": "cosine similarity (1 - pgvector cosine distance) over an HNSW index",
+            "similarity": "cosine similarity over a Neo4j HNSW vector index",
             "hybrid_ranking": f"Reciprocal Rank Fusion of vector and full-text ranks, k={self.rrf_k}",
             "last_error": self.last_error,
         }

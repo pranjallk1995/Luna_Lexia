@@ -124,7 +124,7 @@ class IndexerHookTests(unittest.TestCase):
                 self.seen.append(results)
 
         class Documents:
-            def upsert(self, record, base):
+            def upsert(self, record):
                 return {"name": record.name}
 
         class Urls:

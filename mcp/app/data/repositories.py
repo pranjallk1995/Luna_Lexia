@@ -1,119 +1,207 @@
-"""PostgreSQL persistence for Luna Lexia, one repository per aggregate."""
+"""Neo4j persistence for Luna Lexia, one repository per aggregate.
+
+The graph, per person (every node carries ``user``)::
+
+    (:User {id, public_base_url})
+    (:Document)-[:PAGE]->(:Page {number, text})
+    (:Document)-[:DETAILS]->(:Fact:Details:<Schema>)-[:<FIELD> {position}]->(:Fact:<Row>)...   see facts.py
+    (:Document)-[:ISSUED_BY]->(:Organization)      (:Document)-[:IN_YEAR]->(:FinancialYear)
+    (:Fact:BankTransaction|CardTransaction)-[:WITH]->(:Counterparty)
+    (:Fact:LabResult)-[:OF_TEST]->(:LabTest {test_key, test_name, about, source})
+    (:Document)-[:PASSAGE]->(:Passage {chunk_index, page, content, embedding, embedding_model, source_md5})
+    (:SavedPassword)  (:Connection {kind: drive|gmail})  (:ImportJob)-[:ITEM]->(:ImportItem)
+"""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from dataclasses import asdict
 from typing import Any
-from uuid import UUID
 
-import psycopg
-from psycopg.types.json import Jsonb
+import numpy as np
+from neo4j.exceptions import ConstraintError
 
 from app.core.models import DocumentRecord
 from app.core.schemas import KeyFacts
-from app.data.database import Database
-
-Row = dict[str, Any]
+from app.data import facts as fact_graph
+from app.data.graph import VECTOR_INDEX, Graph, Row, Transaction
 
 PUBLIC_DOCUMENT_PATH = "/api/public/documents/"
+SEARCH_PAGE_CHARS = 100_000
+# How many index hits to read per wanted result: both indexes rank everyone's passages,
+# and only the current person's visible ones that pass the filters count.
+OVERSAMPLE = 20
 
 
-def public_url_sql(base_url_parameter: str) -> str:
-    """Build a stable public URL from the base and immutable document ID (null without a base)."""
-    return f"NULLIF({base_url_parameter}, '') || '{PUBLIC_DOCUMENT_PATH}' || document_id::text"
+def lucene_query(text: str, fields: dict[str, float], any_word: bool = False) -> str:
+    """Web-search syntax ("quoted phrases", or, -word) as a Lucene query over weighted fields.
+
+    Every word is required unless ``any_word``; a word may appear in any of the fields.
+    """
+    groups: list[tuple[str, str]] = []
+    join_next = False
+    for token in re.findall(r'-?"[^"]*"|\S+', text):
+        if token.casefold() == "or":
+            join_next = bool(groups)
+            continue
+        sign = "-" if token.startswith("-") and len(token) > 1 else ("" if any_word else "+")
+        words = re.findall(r"\w+", token.casefold())
+        if not words:
+            continue
+        term = words[0] if len(words) == 1 else '"' + " ".join(words) + '"'
+        clause = "(" + " ".join(f"{field}:{term}" + (f"^{boost:g}" if boost != 1 else "") for field, boost in fields.items()) + ")"
+        if join_next and sign != "-" and groups[-1][0] != "-":
+            groups[-1] = (groups[-1][0], f"({groups[-1][1]} OR {clause})")
+        else:
+            groups.append((sign, clause))
+        join_next = False
+    return " ".join(sign + clause for sign, clause in groups)
+
+
+def md5(*parts: Any) -> str:
+    return hashlib.md5("\x1f".join("" if part is None else str(part) for part in parts).encode()).hexdigest()
+
+
+def organization_key(issuer: str) -> str:
+    """An issuer without case, punctuation, or a company suffix: "HDFC Bank Ltd." is "hdfc bank"."""
+    words = re.findall(r"[a-z0-9]+", issuer.casefold())
+    while words and words[-1] in {"ltd", "limited", "pvt", "private", "inc", "llp", "co", "corp", "india"}:
+        words.pop()
+    return " ".join(words) or issuer.casefold().strip()
 
 
 class Repository:
-    """Shared query helpers that serialize rows into JSON-friendly dicts."""
+    def __init__(self, graph: Graph) -> None:
+        self.graph = graph
 
-    def __init__(self, database: Database) -> None:
-        self.database = database
 
-    @staticmethod
-    def serialize(row: Row | None) -> Row | None:
-        if row is None:
-            return None
-        return {
-            key: (
-                value.isoformat()
-                if hasattr(value, "isoformat")
-                else str(value) if isinstance(value, UUID) else value
-            )
-            for key, value in row.items()
-        }
-
-    def fetch_one(self, sql: str, params: Any = ()) -> Row | None:
-        with self.database.connect() as connection:
-            return self.serialize(connection.execute(sql, params).fetchone())
-
-    def fetch_all(self, sql: str, params: Any = ()) -> list[Row]:
-        with self.database.connect() as connection:
-            return [self.serialize(row) for row in connection.execute(sql, params).fetchall()]
+DOCUMENT_FIELDS = (
+    "name", "document_id", "doc_type", "title", "summary", "tags", "financial_year", "document_date",
+    "issuer", "primary_amount", "confidence", "extracted", "extraction_error", "review_flags",
+    "file_format", "page_count", "parser", "size_bytes", "content_sha256", "analysis_model", "schema_version",
+    "created_at", "updated_at", "hidden", "favorite", "public_url",
+)
+# Every stored property a row shows; extracted and public_url are added in Python.
+PROJECTION = "d {" + ", ".join(f".{field}" for field in DOCUMENT_FIELDS if field not in ("extracted", "public_url")) + "}"
+# Unranked documents (new uploads, or every document when no similarity order is
+# saved) come first, newest first; then the saved similarity order.
+LIBRARY_ORDER = "d.showcase_rank IS NOT NULL, d.showcase_rank, d.updated_at DESC, d.name"
+TYPE_FILTERS = "($doc_types IS NULL OR d.doc_type IN $doc_types) AND ($year IS NULL OR d.financial_year = $year)"
+DERIVED_LINKS = """MATCH (d:Document {user: $user, document_id: $id})
+    SET d.content_md5 = $fingerprint, d.search_a = $search_a, d.search_b = $search_b
+    WITH d OPTIONAL MATCH (d)-[link:ISSUED_BY|IN_YEAR]->() DELETE link
+    WITH DISTINCT d
+    CALL (d) { WITH d WHERE $organization IS NOT NULL
+           MERGE (o:Organization {user: $user, key: $organization}) ON CREATE SET o.name = $issuer
+           MERGE (d)-[:ISSUED_BY]->(o) }
+    CALL (d) { WITH d WHERE $year IS NOT NULL
+           MERGE (y:FinancialYear {user: $user, name: $year}) MERGE (d)-[:IN_YEAR]->(y) }"""
 
 
 class DocumentRepository(Repository):
     """Document metadata, extracted details, visibility, favorites, and search.
 
-    ``page_texts`` (the parsed Markdown of every page) is large, so listings
-    leave it out; ``pages`` returns it for one document.
+    The parsed Markdown of every page sits on ``Page`` nodes, so listings leave it
+    out; ``pages`` returns it for one document.
     """
 
-    COLUMNS = (
-        "name, document_id, doc_type, title, summary, tags, financial_year, document_date, "
-        "issuer, primary_amount, confidence, extracted, extraction_error, review_flags, "
-        "file_format, page_count, parser, size_bytes, content_sha256, analysis_model, schema_version, "
-        "created_at, updated_at, hidden, favorite, public_url"
-    )
-    # Unranked documents (new uploads, or every document when no similarity order is
-    # saved) come first, newest first; then the saved similarity order.
-    LIBRARY_ORDER = "showcase_rank NULLS FIRST, updated_at DESC, name"
-
     @staticmethod
-    def _filters(doc_types: list[str] | None, financial_year: str | None) -> tuple[list[str], list[Any]]:
-        clauses, params = [], []
-        if doc_types:
-            clauses.append("doc_type = ANY(%s)")
-            params.append(doc_types)
-        if financial_year:
-            clauses.append("financial_year = %s")
-            params.append(financial_year)
-        return clauses, params
+    def hydrate(tx: Transaction, found: list[Row]) -> list[Row]:
+        """Rows of ``doc`` and ``base`` as API rows, with their extracted details and public URL."""
+        details = fact_graph.read(tx, [row["doc"]["document_id"] for row in found])
+        documents = []
+        for row in found:
+            document = row["doc"]
+            base = row.get("base") or ""
+            document["extracted"] = details.get(document["document_id"], {})
+            document["public_url"] = f"{base}{PUBLIC_DOCUMENT_PATH}{document['document_id']}" if base else None
+            documents.append({field: document.get(field) for field in DOCUMENT_FIELDS})
+        return documents
 
-    def upsert(self, record: DocumentRecord, public_base_url: str) -> Row:
-        """Insert or replace metadata and assign its stable public URL."""
-        values = {**asdict(record), "extracted": Jsonb(record.extracted)}
-        columns = list(values)
-        # A re-read document stays on its side, visible or hidden.
-        updates = ", ".join(f"{column} = EXCLUDED.{column}" for column in columns if column not in ("name", "hidden"))
-        with self.database.connect() as connection:
-            connection.execute(
-                f"""INSERT INTO document_metadata ({', '.join(columns)})
-                    VALUES ({', '.join(f'%({column})s' for column in columns)})
-                    ON CONFLICT (name) DO UPDATE SET {updates}, updated_at = now()""",
-                values,
+    def select(self, tx: Transaction, where: str, order: str = LIBRARY_ORDER, tail: str = "", **params: Any) -> list[Row]:
+        found = tx.run(
+            f"""MATCH (u:User {{id: $user}}), (d:Document {{user: $user}}) WHERE {where}
+                RETURN {PROJECTION} AS doc, u.public_base_url AS base ORDER BY {order} {tail}""",
+            **params,
+        )
+        return self.hydrate(tx, found)
+
+    def first(self, where: str, order: str = "d.updated_at DESC, d.name", **params: Any) -> Row | None:
+        with self.graph.transaction() as tx:
+            found = self.select(tx, where, order, "LIMIT 1", **params)
+        return found[0] if found else None
+
+    def derive(self, tx: Transaction, document_id: str, extracted: dict[str, Any] | None = None) -> None:
+        """Refresh what is derived from a document: its search text, passage fingerprint, issuer and year."""
+        d = tx.one(
+            """MATCH (d:Document {user: $user, document_id: $id})
+               RETURN d {.name, .title, .issuer, .doc_type, .summary, .tags, .financial_year, .document_date,
+                         .pages_md5} AS d""",
+            id=document_id,
+        )["d"]
+        if extracted is None:
+            extracted = fact_graph.read(tx, [document_id]).get(document_id, {})
+        issuer = (d["issuer"] or "").strip() or None
+        tx.run(
+            DERIVED_LINKS,
+            id=document_id,
+            fingerprint=md5(
+                d["title"], d["summary"], d["doc_type"], d["financial_year"], d["issuer"], d["document_date"],
+                json.dumps(extracted, sort_keys=True, default=str), d["pages_md5"],
+            ),
+            search_a=" ".join(filter(None, (re.sub(r"[._-]+", " ", d["name"]), d["title"], issuer))),
+            search_b=" ".join(filter(None, (d["doc_type"].replace("_", " "), d["summary"], " ".join(d["tags"] or [])))),
+            organization=organization_key(issuer) if issuer else None,
+            issuer=issuer,
+            year=d["financial_year"],
+        )
+        tx.run(fact_graph.DELETE_ORPHANS)
+
+    def upsert(self, record: DocumentRecord) -> Row:
+        """Insert or replace a document, its pages, and its extracted details."""
+        values = asdict(record)
+        pages = values.pop("page_texts")
+        extracted = values.pop("extracted")
+        hidden = values.pop("hidden")
+        name = values.pop("name")
+        values["pages_md5"] = md5(*pages)
+        values["search_d"] = " ".join(pages)[:SEARCH_PAGE_CHARS]
+        with self.graph.transaction() as tx:
+            # A re-read document stays on its side, visible or hidden.
+            document_id = tx.one(
+                """MERGE (d:Document {user: $user, name: $name})
+                   ON CREATE SET d.document_id = randomUUID(), d.created_at = datetime(), d.hidden = $hidden,
+                                 d.favorite = false
+                   SET d += $values, d.updated_at = datetime()
+                   WITH d OPTIONAL MATCH (d)-[:PAGE]->(old:Page) DETACH DELETE old
+                   RETURN DISTINCT d.document_id AS id""",
+                name=name, hidden=hidden, values=values,
+            )["id"]
+            tx.run(
+                """MATCH (d:Document {user: $user, document_id: $id})
+                   UNWIND range(0, size($pages) - 1) AS index
+                   CREATE (d)-[:PAGE]->(:Page {user: $user, document_id: $id, number: index + 1, text: $pages[index]})""",
+                id=document_id, pages=pages,
             )
-            row = connection.execute(
-                f"""UPDATE document_metadata SET public_url = {public_url_sql('%s')}
-                    WHERE name = %s RETURNING {self.COLUMNS}""",
-                (public_base_url, record.name),
-            ).fetchone()
-        return self.serialize(row)
+            fact_graph.write(tx, document_id, record.doc_type, extracted)
+            self.derive(tx, document_id, extracted)
+            return self.select(tx, "d.document_id = $id", id=document_id)[0]
 
     def get(self, name: str, hidden: bool | None = False) -> Row | None:
         """Return one record, restricted to a collection unless ``hidden`` is None."""
-        return self.fetch_one(
-            f"""SELECT {self.COLUMNS} FROM document_metadata
-                WHERE name = %s AND (%s::boolean IS NULL OR hidden = %s)""",
-            (name, hidden, hidden),
-        )
+        return self.first("d.name = $name AND ($hidden IS NULL OR d.hidden = $hidden)", name=name, hidden=hidden)
 
     def pages(self, name: str, hidden: bool = False) -> list[str] | None:
         """Return the parsed text of each page of one document in a collection."""
-        row = self.fetch_one(
-            "SELECT page_texts FROM document_metadata WHERE name = %s AND hidden = %s",
-            (name, hidden),
+        found = self.graph.run(
+            """MATCH (d:Document {user: $user, name: $name, hidden: $hidden})
+               OPTIONAL MATCH (d)-[:PAGE]->(p:Page) WITH d, p ORDER BY p.number
+               RETURN collect(p.text) AS pages""",
+            name=name, hidden=hidden,
         )
-        return row["page_texts"] if row else None
+        return found[0]["pages"] if found else None
 
     def list(
         self,
@@ -122,88 +210,73 @@ class DocumentRepository(Repository):
         financial_year: str | None = None,
     ) -> list[Row]:
         """List visible, hidden, or all records in the saved order or newest first, optionally filtered."""
-        clauses, params = self._filters(doc_types, financial_year)
-        clauses.insert(0, "(%s::boolean IS NULL OR hidden = %s)")
-        return self.fetch_all(
-            f"""SELECT {self.COLUMNS} FROM document_metadata
-                WHERE {' AND '.join(clauses)}
-                ORDER BY {self.LIBRARY_ORDER}""",
-            (hidden, hidden, *params),
-        )
+        with self.graph.transaction() as tx:
+            return self.select(
+                tx, f"($hidden IS NULL OR d.hidden = $hidden) AND {TYPE_FILTERS}",
+                hidden=hidden, doc_types=doc_types or None, year=financial_year,
+            )
 
     def list_favorites(self) -> list[Row]:
         """List visible favorite documents in the saved order or newest first."""
-        return self.fetch_all(
-            f"""SELECT {self.COLUMNS} FROM document_metadata
-                WHERE favorite = true AND hidden = false
-                ORDER BY {self.LIBRARY_ORDER}"""
-        )
+        with self.graph.transaction() as tx:
+            return self.select(tx, "d.favorite AND NOT d.hidden")
 
     def is_hidden(self, name: str) -> bool:
         """Return whether the named document belongs to the Hidden Vault."""
-        row = self.fetch_one("SELECT hidden FROM document_metadata WHERE name = %s", (name,))
-        if row is None:
+        found = self.graph.run("MATCH (d:Document {user: $user, name: $name}) RETURN d.hidden AS hidden", name=name)
+        if not found:
             raise FileNotFoundError(f"Document {name!r} was not found.")
-        return bool(row["hidden"])
+        return bool(found[0]["hidden"])
 
     def find_by_content(self, content_sha256: str, hidden: bool) -> Row | None:
         """Return the newest visible or hidden document with identical bytes, if any."""
-        return self.fetch_one(
-            f"""SELECT {self.COLUMNS} FROM document_metadata
-                WHERE content_sha256 = %s AND hidden = %s
-                ORDER BY updated_at DESC, name LIMIT 1""",
-            (content_sha256, hidden),
-        )
+        return self.first("d.content_sha256 = $sha AND d.hidden = $hidden", sha=content_sha256, hidden=hidden)
 
     def find_by_fingerprint(self, fingerprint: str, hidden: bool) -> Row | None:
         """Return the newest visible or hidden document whose text layer has this fingerprint, if any."""
-        return self.fetch_one(
-            f"""SELECT {self.COLUMNS} FROM document_metadata
-                WHERE text_fingerprint = %s AND hidden = %s
-                ORDER BY updated_at DESC, name LIMIT 1""",
-            (fingerprint, hidden),
-        )
+        return self.first("d.text_fingerprint = $fingerprint AND d.hidden = $hidden", fingerprint=fingerprint, hidden=hidden)
 
     def find_visible_by_content(self, content_sha256: str) -> Row | None:
         """Return the newest visible document with identical bytes, if any."""
-        return self.fetch_one(
-            f"""SELECT {self.COLUMNS} FROM document_metadata
-                WHERE content_sha256 = %s AND hidden = false
-                ORDER BY updated_at DESC, name LIMIT 1""",
-            (content_sha256,),
-        )
+        return self.find_by_content(content_sha256, False)
 
     def user_of_document_id(self, document_id: str) -> str | None:
         """Who holds this document, for public links, which name no user."""
-        return self.database.tenants.user_with(
-            "SELECT 1 FROM document_metadata WHERE document_id::text = %s", (document_id,)
-        )
+        return self.graph.tenants.owner_of_document(document_id)
 
     def name_for_document_id(self, document_id: str) -> str | None:
         """Resolve an immutable public identifier to its current filename."""
-        row = self.fetch_one(
-            "SELECT name FROM document_metadata WHERE document_id::text = %s", (document_id,)
-        )
-        return row["name"] if row else None
+        found = self.graph.run("MATCH (d:Document {user: $user, document_id: $id}) RETURN d.name AS name", id=document_id)
+        return found[0]["name"] if found else None
 
     def delete(self, name: str) -> None:
-        with self.database.connect() as connection:
-            connection.execute("DELETE FROM document_metadata WHERE name = %s", (name,))
+        with self.graph.transaction() as tx:
+            found = tx.one("MATCH (d:Document {user: $user, name: $name}) RETURN d.document_id AS id", name=name)
+            if found is None:
+                return
+            fact_graph.delete(tx, found["id"])
+            tx.run(
+                """MATCH (d:Document {user: $user, document_id: $id})
+                   OPTIONAL MATCH (d)-[:PAGE|PASSAGE]->(part) DETACH DELETE part, d""",
+                id=found["id"],
+            )
+            tx.run(fact_graph.DELETE_ORPHANS)
 
     def rename(self, name: str, new_name: str) -> Row:
         """Rename one visible record while preserving all other fields."""
         try:
-            row = self.fetch_one(
-                f"""UPDATE document_metadata SET name = %s, updated_at = now()
-                    WHERE name = %s AND hidden = false
-                    RETURNING {self.COLUMNS}""",
-                (new_name, name),
-            )
-        except psycopg.errors.UniqueViolation as error:
+            with self.graph.transaction() as tx:
+                found = tx.one(
+                    """MATCH (d:Document {user: $user, name: $name, hidden: false})
+                       SET d.name = $new_name, d.updated_at = datetime() RETURN d.document_id AS id""",
+                    name=name, new_name=new_name,
+                )
+                if found is None:
+                    raise FileNotFoundError(f"Visible document {name!r} was not found.")
+                self.derive(tx, found["id"])
+                return self.select(tx, "d.document_id = $id", id=found["id"])[0]
+        except ConstraintError as error:
             raise FileExistsError(f"Document {new_name!r} already exists.") from error
-        if row is None:
-            raise FileNotFoundError(f"Visible document {name!r} was not found.")
-        return row
 
     def update_metadata(
         self,
@@ -217,105 +290,92 @@ class DocumentRepository(Repository):
         facts: KeyFacts,
         hidden: bool = False,
     ) -> Row:
-        """Update editable metadata and the key facts derived from extracted details."""
-        row = self.fetch_one(
-            f"""UPDATE document_metadata
-                SET title = %s, summary = %s, tags = %s, extracted = %s,
-                    extraction_error = %s, review_flags = %s, financial_year = %s,
-                    document_date = %s, issuer = %s, primary_amount = %s, updated_at = now()
-                WHERE name = %s AND hidden = %s
-                RETURNING {self.COLUMNS}""",
-            (
-                title,
-                summary,
-                tags,
-                Jsonb(extracted),
-                extraction_error,
-                review_flags,
-                facts.financial_year,
-                facts.document_date,
-                facts.issuer,
-                facts.amount,
-                name,
-                hidden,
-            ),
-        )
-        if row is None:
-            raise FileNotFoundError(f"Document {name!r} was not found.")
-        return row
+        """Update editable metadata, the extracted details' facts, and the key facts derived from them."""
+        with self.graph.transaction() as tx:
+            found = tx.one(
+                """MATCH (d:Document {user: $user, name: $name, hidden: $hidden})
+                   SET d.title = $title, d.summary = $summary, d.tags = $tags, d.extraction_error = $error,
+                       d.review_flags = $flags, d.financial_year = $year, d.document_date = $date,
+                       d.issuer = $issuer, d.primary_amount = $amount, d.updated_at = datetime()
+                   RETURN d.document_id AS id, d.doc_type AS doc_type""",
+                name=name, hidden=hidden, title=title, summary=summary, tags=tags, error=extraction_error,
+                flags=review_flags, year=facts.financial_year, date=facts.document_date,
+                issuer=facts.issuer, amount=facts.amount,
+            )
+            if found is None:
+                raise FileNotFoundError(f"Document {name!r} was not found.")
+            fact_graph.write(tx, found["id"], found["doc_type"], extracted)
+            self.derive(tx, found["id"], extracted)
+            return self.select(tx, "d.document_id = $id", id=found["id"])[0]
 
     def showcase_candidates(self, model: str) -> list[Row]:
         """Visible documents newest first, with ranks and the mean of their passage embeddings.
 
         The embedding is None while a document has no passages from ``model``.
         """
-        rows = self.fetch_all(
-            """SELECT d.name, d.showcase_rank,
-                      (SELECT avg(c.embedding)::text FROM document_chunks c
-                       WHERE c.document_id = d.document_id AND c.embedding_model = %s) AS embedding
-               FROM document_metadata d WHERE d.hidden = false ORDER BY d.updated_at DESC, d.name""",
-            (model,),
+        found = self.graph.run(
+            """MATCH (d:Document {user: $user, hidden: false})
+               OPTIONAL MATCH (d)-[:PASSAGE]->(p:Passage {embedding_model: $model})
+               WITH d, collect(p.embedding) AS embeddings ORDER BY d.updated_at DESC, d.name
+               RETURN d.name AS name, d.showcase_rank AS showcase_rank, embeddings""",
+            model=model,
         )
         return [
             {
-                **row,
-                "embedding": [float(value) for value in row["embedding"].strip("[]").split(",")]
-                if row["embedding"]
-                else None,
+                "name": row["name"],
+                "showcase_rank": row["showcase_rank"],
+                "embedding": np.mean(np.asarray(row["embeddings"], dtype=float), axis=0).tolist() if row["embeddings"] else None,
             }
-            for row in rows
+            for row in found
         ]
 
     def save_showcase_order(self, names: list[str]) -> None:
         """Rank visible documents in the given order; any visible document not listed becomes unranked."""
-        with self.database.connect() as connection:
-            connection.execute("UPDATE document_metadata SET showcase_rank = NULL WHERE showcase_rank IS NOT NULL")
-            connection.execute(
-                """UPDATE document_metadata AS document SET showcase_rank = ordered.rank
-                   FROM unnest(%s::text[]) WITH ORDINALITY AS ordered(name, rank)
-                   WHERE document.name = ordered.name AND document.hidden = false""",
-                (names,),
+        with self.graph.transaction() as tx:
+            tx.run("MATCH (d:Document {user: $user}) WHERE d.showcase_rank IS NOT NULL SET d.showcase_rank = null")
+            tx.run(
+                """UNWIND range(0, size($names) - 1) AS index
+                   MATCH (d:Document {user: $user, name: $names[index], hidden: false}) SET d.showcase_rank = index + 1""",
+                names=names,
             )
 
     def insert_showcase_rank(self, name: str, rank: int) -> None:
         """Give a visible document ``rank`` in the saved order, moving later documents down one."""
-        with self.database.connect() as connection:
-            connection.execute(
-                "UPDATE document_metadata SET showcase_rank = showcase_rank + 1 WHERE showcase_rank >= %s", (rank,)
+        with self.graph.transaction() as tx:
+            tx.run(
+                "MATCH (d:Document {user: $user}) WHERE d.showcase_rank >= $rank SET d.showcase_rank = d.showcase_rank + 1",
+                rank=rank,
             )
-            connection.execute(
-                "UPDATE document_metadata SET showcase_rank = %s WHERE name = %s AND hidden = false", (rank, name)
-            )
+            tx.run("MATCH (d:Document {user: $user, name: $name, hidden: false}) SET d.showcase_rank = $rank", name=name, rank=rank)
 
     def clear_showcase_order(self) -> int:
         """Return the library to newest first; the count of documents that were ranked."""
-        rows = self.fetch_all(
-            "UPDATE document_metadata SET showcase_rank = NULL WHERE showcase_rank IS NOT NULL RETURNING name"
-        )
-        return len(rows)
+        return self.graph.run(
+            """MATCH (d:Document {user: $user}) WHERE d.showcase_rank IS NOT NULL
+               SET d.showcase_rank = null RETURN count(d) AS n"""
+        )[0]["n"]
 
     def set_hidden(self, names: list[str], hidden: bool) -> list[str]:
         """Persist hidden state and return the names that actually changed."""
         if not names:
             return []
-        rows = self.fetch_all(
-            """UPDATE document_metadata SET hidden = %s, showcase_rank = NULL, updated_at = now()
-               WHERE name = ANY(%s) AND hidden <> %s RETURNING name""",
-            (hidden, names, hidden),
+        found = self.graph.run(
+            """MATCH (d:Document {user: $user}) WHERE d.name IN $names AND d.hidden <> $hidden
+               SET d.hidden = $hidden, d.showcase_rank = null, d.updated_at = datetime() RETURN d.name AS name""",
+            names=names, hidden=hidden,
         )
-        return [row["name"] for row in rows]
+        return [row["name"] for row in found]
 
     def set_favorite(self, names: list[str], favorite: bool) -> list[str]:
         """Set favorite state for visible documents and return the changed names."""
         if not names:
             return []
-        rows = self.fetch_all(
-            """UPDATE document_metadata SET favorite = %s, updated_at = now()
-               WHERE name = ANY(%s) AND hidden = false AND favorite <> %s
-               RETURNING name""",
-            (favorite, names, favorite),
+        found = self.graph.run(
+            """MATCH (d:Document {user: $user, hidden: false}) WHERE d.name IN $names AND d.favorite <> $favorite
+               SET d.favorite = $favorite, d.updated_at = datetime() RETURN d.name AS name""",
+            names=names, favorite=favorite,
         )
-        return [row["name"] for row in rows]
+        return [row["name"] for row in found]
 
     def search(
         self,
@@ -327,375 +387,354 @@ class DocumentRepository(Repository):
         limit: int,
         offset: int,
     ) -> tuple[int, list[Row]]:
-        """Query persisted full-text, tag, type, and year indexes without opening files."""
-        clauses = ["hidden = false"]
-        filters: list[Any] = []
-        if normalized_query:
-            clauses.append("search_vector @@ websearch_to_tsquery('english', %s)")
-            filters.append(normalized_query)
-        if tags:
-            clauses.append(f"tags {'@>' if match_all_tags else '&&'} %s")
-            filters.append(tags)
-        type_clauses, type_params = self._filters(doc_types, financial_year)
-        clauses.extend(type_clauses)
-        filters.extend(type_params)
-        rank_sql = (
-            "ts_rank_cd(search_vector, websearch_to_tsquery('english', %s))"
-            if normalized_query
-            else "0"
+        """Query the weighted full-text index, tags, type, and year without opening files."""
+        query = lucene_query(normalized_query, {"search_a": 4, "search_b": 2, "search_d": 1}) if normalized_query else ""
+        source = (
+            "CALL db.index.fulltext.queryNodes('document_text', $query) YIELD node AS d, score WITH d, score"
+            if query
+            else "MATCH (d:Document) WITH d, 0.0 AS score"
         )
-        params = ([normalized_query] if normalized_query else []) + filters + [limit, offset]
-        rows = self.fetch_all(
-            f"""SELECT {self.COLUMNS}, count(*) OVER() AS total_count, {rank_sql} AS rank
-                FROM document_metadata WHERE {' AND '.join(clauses)}
-                ORDER BY rank DESC, updated_at DESC, name LIMIT %s OFFSET %s""",
-            params,
-        )
-        count = rows[0]["total_count"] if rows else 0
-        return count, [
-            {key: value for key, value in row.items() if key not in {"total_count", "rank"}}
-            for row in rows
-        ]
+        tag_test = "all" if match_all_tags else "any"
+        with self.graph.transaction() as tx:
+            found = tx.one(
+                f"""{source}
+                    WHERE d.user = $user AND NOT d.hidden AND {TYPE_FILTERS}
+                      AND (size($tags) = 0 OR {tag_test}(tag IN $tags WHERE tag IN d.tags))
+                    WITH d, score ORDER BY score DESC, d.updated_at DESC, d.name
+                    WITH collect(d.document_id) AS ids
+                    RETURN size(ids) AS total, ids[$offset..$offset + $limit] AS page""",
+                query=query, tags=tags, doc_types=doc_types or None, year=financial_year, offset=offset, limit=limit,
+            )
+            if not found["page"]:
+                return found["total"], []
+            rows = {row["document_id"]: row for row in self.select(tx, "d.document_id IN $ids", ids=found["page"])}
+        return found["total"], [rows[document_id] for document_id in found["page"] if document_id in rows]
 
 
 class PublicURLRepository(Repository):
-    """The mutable public origin and every document URL derived from it."""
-
-    SELECT_BASE_URL = "SELECT public_base_url FROM vault_config WHERE singleton = true"
+    """The mutable public origin, kept on the person's User node; document URLs derive from it on read."""
 
     def get(self) -> str:
         """Return the currently persisted public HTTPS origin."""
-        row = self.fetch_one(self.SELECT_BASE_URL)
-        return row["public_base_url"] if row else ""
+        found = self.graph.run("MATCH (u:User {id: $user}) RETURN u.public_base_url AS url")
+        return (found[0]["url"] if found else None) or ""
 
     def seed(self, default_url: str) -> str:
-        """Store ``default_url`` only when unset, then refresh stored document URLs."""
-        with self.database.connect() as connection:
-            if default_url:
-                connection.execute(
-                    """INSERT INTO vault_config (singleton, public_base_url)
-                       VALUES (true, %s) ON CONFLICT (singleton) DO NOTHING""",
-                    (default_url,),
-                )
-            row = connection.execute(self.SELECT_BASE_URL).fetchone()
-            public_base_url = row["public_base_url"] if row else ""
-            if public_base_url:
-                self._regenerate(connection, public_base_url)
-        return public_base_url
+        """Store ``default_url`` only when unset, and return the origin in use."""
+        found = self.graph.run(
+            """MATCH (u:User {id: $user})
+               SET u.public_base_url = coalesce(u.public_base_url, CASE WHEN $url = '' THEN null ELSE $url END)
+               RETURN u.public_base_url AS url""",
+            url=default_url,
+        )
+        return (found[0]["url"] if found else None) or ""
 
     def replace(self, public_base_url: str) -> int:
-        """Atomically store the origin and regenerate every document URL."""
-        with self.database.connect() as connection:
-            connection.execute(
-                """INSERT INTO vault_config (singleton, public_base_url)
-                   VALUES (true, %s)
-                   ON CONFLICT (singleton) DO UPDATE SET
-                       public_base_url = EXCLUDED.public_base_url,
-                       updated_at = now()""",
-                (public_base_url,),
-            )
-            return self._regenerate(connection, public_base_url)
-
-    @staticmethod
-    def _regenerate(connection: psycopg.Connection, public_base_url: str) -> int:
-        cursor = connection.execute(
-            f"UPDATE document_metadata SET public_url = {public_url_sql('%s')}",
-            (public_base_url,),
-        )
-        return cursor.rowcount
+        """Store the origin; return how many document URLs now derive from it."""
+        return self.graph.run(
+            """MATCH (u:User {id: $user}) SET u.public_base_url = $url, u.public_base_url_updated_at = datetime()
+               WITH u OPTIONAL MATCH (d:Document {user: $user}) RETURN count(d) AS n""",
+            url=public_base_url,
+        )[0]["n"]
 
 
 class PasswordRepository(Repository):
     """Saved passwords of locked PDFs, encrypted; their labels and use are listed, never the password."""
 
-    LISTED = "password_id, label, doc_type, created_at, last_worked_at, times_worked"
+    LISTED = "p {.password_id, .label, .doc_type, .created_at, .last_worked_at, .times_worked}"
+    SECRET = "p {.password_id, .label, .doc_type, .encrypted_password}"
 
     def add(self, label: str, doc_type: str | None, encrypted_password: str) -> Row:
-        return self.fetch_one(
-            f"""INSERT INTO document_passwords (label, doc_type, encrypted_password) VALUES (%s, %s, %s)
-                RETURNING {self.LISTED}""",
-            (label, doc_type, encrypted_password),
-        )
+        return self.graph.run(
+            f"""MATCH (u:User {{id: $user}}) SET u.last_password_id = coalesce(u.last_password_id, 0) + 1
+                CREATE (p:SavedPassword {{user: $user, password_id: u.last_password_id, label: $label, doc_type: $doc_type,
+                        encrypted_password: $secret, created_at: datetime(), times_worked: 0}})
+                RETURN {self.LISTED} AS p""",
+            label=label, doc_type=doc_type, secret=encrypted_password,
+        )[0]["p"]
 
     def listing(self) -> list[Row]:
-        return self.fetch_all(f"SELECT {self.LISTED} FROM document_passwords ORDER BY label, password_id")
+        found = self.graph.run(
+            f"MATCH (p:SavedPassword {{user: $user}}) RETURN {self.LISTED} AS row ORDER BY p.label, p.password_id"
+        )
+        return [row["row"] for row in found]
 
     def to_try(self) -> list[Row]:
         """Every saved password with its secret, the ones that worked lately first."""
-        return self.fetch_all(
-            """SELECT password_id, label, doc_type, encrypted_password FROM document_passwords
-               ORDER BY last_worked_at DESC NULLS LAST, times_worked DESC, password_id"""
+        found = self.graph.run(
+            f"""MATCH (p:SavedPassword {{user: $user}}) RETURN {self.SECRET} AS row
+                ORDER BY p.last_worked_at IS NULL, p.last_worked_at DESC, p.times_worked DESC, p.password_id"""
         )
+        return [row["row"] for row in found]
 
     def secret(self, password_id: int) -> Row | None:
         """One saved password with its secret, to show to its owner once they confirm their PIN."""
-        return self.fetch_one(
-            "SELECT password_id, label, doc_type, encrypted_password FROM document_passwords WHERE password_id = %s",
-            (password_id,),
+        found = self.graph.run(
+            f"MATCH (p:SavedPassword {{user: $user, password_id: $id}}) RETURN {self.SECRET} AS p", id=password_id
         )
+        return found[0]["p"] if found else None
 
     def update(self, password_id: int, label: str, doc_type: str | None, encrypted_password: str | None) -> Row | None:
         """Change a saved password's label and type, and its secret unless ``encrypted_password`` is None."""
-        return self.fetch_one(
-            f"""UPDATE document_passwords
-                   SET label = %s, doc_type = %s, encrypted_password = COALESCE(%s, encrypted_password)
-                 WHERE password_id = %s
-             RETURNING {self.LISTED}""",
-            (label, doc_type, encrypted_password, password_id),
+        found = self.graph.run(
+            f"""MATCH (p:SavedPassword {{user: $user, password_id: $id}})
+                SET p.label = $label, p.doc_type = $doc_type, p.encrypted_password = coalesce($secret, p.encrypted_password)
+                RETURN {self.LISTED} AS p""",
+            id=password_id, label=label, doc_type=doc_type, secret=encrypted_password,
         )
+        return found[0]["p"] if found else None
 
     def delete(self, password_id: int) -> bool:
-        with self.database.connect() as connection:
-            return connection.execute(
-                "DELETE FROM document_passwords WHERE password_id = %s", (password_id,)
-            ).rowcount > 0
+        return self.graph.run(
+            "MATCH (p:SavedPassword {user: $user, password_id: $id}) DELETE p RETURN count(*) AS n", id=password_id
+        )[0]["n"] > 0
 
     def worked(self, password_id: int) -> None:
-        with self.database.connect() as connection:
-            connection.execute(
-                """UPDATE document_passwords SET last_worked_at = now(), times_worked = times_worked + 1
-                   WHERE password_id = %s""",
-                (password_id,),
-            )
+        self.graph.run(
+            """MATCH (p:SavedPassword {user: $user, password_id: $id})
+               SET p.last_worked_at = datetime(), p.times_worked = p.times_worked + 1""",
+            id=password_id,
+        )
 
 
 class LabTestRepository(Repository):
-    """What each lab test measures, one row per test key."""
+    """What each lab test measures, on the person's LabTest nodes that their lab results point at."""
 
-    COLUMNS = "test_key, test_name, about, source, updated_at"
+    COLUMNS = "t {.test_key, .test_name, .about, .source, .updated_at}"
 
     def all(self) -> list[Row]:
-        return self.fetch_all(f"SELECT {self.COLUMNS} FROM lab_tests ORDER BY test_name")
+        found = self.graph.run(
+            f"MATCH (t:LabTest {{user: $user}}) WHERE t.about IS NOT NULL RETURN {self.COLUMNS} AS row ORDER BY t.test_name"
+        )
+        return [row["row"] for row in found]
 
     def known(self, keys: list[str]) -> set[str]:
         if not keys:
             return set()
-        rows = self.fetch_all("SELECT test_key FROM lab_tests WHERE test_key = ANY(%s)", (keys,))
-        return {row["test_key"] for row in rows}
+        found = self.graph.run(
+            "MATCH (t:LabTest {user: $user}) WHERE t.test_key IN $keys AND t.about IS NOT NULL RETURN t.test_key AS key",
+            keys=keys,
+        )
+        return {row["key"] for row in found}
 
     def save(self, rows: list[tuple[str, str, str]], source: str) -> int:
         """Store (key, name, about) rows; the model's never replace an existing one, an assistant's replace any."""
         if not rows:
             return 0
-        conflict = (
-            "DO NOTHING"
-            if source == "model"
-            else "DO UPDATE SET test_name = EXCLUDED.test_name, about = EXCLUDED.about, "
-            "source = EXCLUDED.source, updated_at = now()"
-        )
-        with self.database.connect() as connection:
-            saved = 0
-            for key, name, about in rows:
-                saved += connection.execute(
-                    f"""INSERT INTO lab_tests (test_key, test_name, about, source) VALUES (%s, %s, %s, %s)
-                        ON CONFLICT (test_key) {conflict}""",
-                    (key, name, about, source),
-                ).rowcount
-            return saved
+        return self.graph.run(
+            """UNWIND $rows AS row
+               MERGE (t:LabTest {user: $user, test_key: row[0]})
+               WITH t, row WHERE $source = 'assistant' OR t.about IS NULL
+               SET t.test_name = row[1], t.about = row[2], t.source = $source, t.updated_at = datetime()
+               RETURN count(t) AS n""",
+            rows=[list(row) for row in rows], source=source,
+        )[0]["n"]
 
 
 class ImportRepository(Repository):
     """The Drive and Gmail connections, import jobs, and the outcome of every imported file."""
 
     IMPORTED_OUTCOMES = ("imported", "duplicate")
+    JOB = """j {.job_id, .kind, .source, .status, .total, .error, .created_at, .started_at, .finished_at,
+                .current_item, .current_started_at}"""
+    ITEM = "i {.source, .source_id, .name, .path, .outcome, .document_name, .error, .created_at, .position}"
 
-    def drive_connection(self) -> Row | None:
-        return self.fetch_one("SELECT email, encrypted_refresh_token, connected_at FROM drive_connection")
+    def _connection(self, kind: str) -> Row | None:
+        found = self.graph.run(
+            "MATCH (c:Connection {user: $user, kind: $kind}) RETURN c {.email, .encrypted_refresh_token, .connected_at} AS c",
+            kind=kind,
+        )
+        return found[0]["c"] if found else None
 
-    def save_drive_connection(self, email: str, encrypted_refresh_token: str) -> None:
-        with self.database.connect() as connection:
-            connection.execute(
-                """INSERT INTO drive_connection (singleton, email, encrypted_refresh_token)
-                   VALUES (true, %s, %s)
-                   ON CONFLICT (singleton) DO UPDATE SET email = EXCLUDED.email,
-                       encrypted_refresh_token = EXCLUDED.encrypted_refresh_token, connected_at = now()""",
-                (email, encrypted_refresh_token),
-            )
-
-    def delete_drive_connection(self) -> None:
-        with self.database.connect() as connection:
-            connection.execute("DELETE FROM drive_connection")
-
-    def gmail_connection(self) -> Row | None:
-        return self.fetch_one("SELECT email, encrypted_refresh_token, connected_at FROM gmail_connection")
-
-    def save_gmail_connection(self, email: str, encrypted_refresh_token: str) -> None:
-        with self.database.connect() as connection:
-            connection.execute(
-                """INSERT INTO gmail_connection (singleton, email, encrypted_refresh_token)
-                   VALUES (true, %s, %s)
-                   ON CONFLICT (singleton) DO UPDATE SET email = EXCLUDED.email,
-                       encrypted_refresh_token = EXCLUDED.encrypted_refresh_token, connected_at = now()""",
-                (email, encrypted_refresh_token),
-            )
-
-    def delete_gmail_connection(self) -> None:
-        with self.database.connect() as connection:
-            connection.execute("DELETE FROM gmail_connection")
-
-    def create_job(self, kind: str, source: str, request: dict[str, Any]) -> Row:
-        return self.fetch_one(
-            "INSERT INTO import_jobs (kind, source, request) VALUES (%s, %s, %s) RETURNING job_id",
-            (kind, source, Jsonb(request)),
+    def _save_connection(self, kind: str, email: str, encrypted_refresh_token: str) -> None:
+        self.graph.run(
+            """MERGE (c:Connection {user: $user, kind: $kind})
+               SET c.email = $email, c.encrypted_refresh_token = $token, c.connected_at = datetime()""",
+            kind=kind, email=email, token=encrypted_refresh_token,
         )
 
+    def _delete_connection(self, kind: str) -> None:
+        self.graph.run("MATCH (c:Connection {user: $user, kind: $kind}) DELETE c", kind=kind)
+
+    def drive_connection(self) -> Row | None:
+        return self._connection("drive")
+
+    def save_drive_connection(self, email: str, encrypted_refresh_token: str) -> None:
+        self._save_connection("drive", email, encrypted_refresh_token)
+
+    def delete_drive_connection(self) -> None:
+        self._delete_connection("drive")
+
+    def gmail_connection(self) -> Row | None:
+        return self._connection("gmail")
+
+    def save_gmail_connection(self, email: str, encrypted_refresh_token: str) -> None:
+        self._save_connection("gmail", email, encrypted_refresh_token)
+
+    def delete_gmail_connection(self) -> None:
+        self._delete_connection("gmail")
+
+    def create_job(self, kind: str, source: str, request: dict[str, Any]) -> Row:
+        return self.graph.run(
+            """CREATE (j:ImportJob {user: $user, job_id: randomUUID(), kind: $kind, source: $source, status: 'queued',
+                       total: 0, request: $request, created_at: datetime(), item_count: 0})
+               RETURN j.job_id AS job_id""",
+            kind=kind, source=source, request=json.dumps(request),
+        )[0]
+
     def job_request(self, job_id: str) -> dict[str, Any] | None:
-        row = self.fetch_one("SELECT request FROM import_jobs WHERE job_id::text = %s", (job_id,))
-        return row["request"] if row else None
+        found = self.graph.run("MATCH (j:ImportJob {user: $user, job_id: $id}) RETURN j.request AS request", id=job_id)
+        return json.loads(found[0]["request"]) if found and found[0]["request"] else None
 
     def unfinished_jobs(self) -> list[str]:
         """Jobs a restart cut off, oldest first."""
-        rows = self.fetch_all(
-            """SELECT job_id FROM import_jobs WHERE status IN ('queued', 'listing', 'running')
-               ORDER BY created_at""",
+        found = self.graph.run(
+            """MATCH (j:ImportJob {user: $user}) WHERE j.status IN ['queued', 'listing', 'running']
+               RETURN j.job_id AS id ORDER BY j.created_at"""
         )
-        return [str(row["job_id"]) for row in rows]
+        return [row["id"] for row in found]
 
     def item_recorded(self, job_id: str, position: int) -> bool:
-        return self.fetch_one(
-            "SELECT 1 AS found FROM import_items WHERE job_id::text = %s AND position = %s", (job_id, position)
-        ) is not None
+        return bool(
+            self.graph.run(
+                "MATCH (i:ImportItem {user: $user, job_id: $id, position: $position}) RETURN 1 AS found LIMIT 1",
+                id=job_id, position=position,
+            )
+        )
 
     def update_job(self, job_id: str, **fields: Any) -> None:
-        """Set job columns; ``started`` stamps the first start and ``finished`` the end.
+        """Set job fields; ``started`` stamps the first start and ``finished`` the end.
 
         Setting ``current_item`` also stamps when that file started (or clears it with None).
         """
-        assignments, params = [], []
-        for name, value in fields.items():
+        assignments, params = [], {}
+        for index, (name, value) in enumerate(fields.items()):
             if name == "started":
-                assignments.append("started_at = coalesce(started_at, now())")
+                assignments.append("j.started_at = coalesce(j.started_at, datetime())")
             elif name == "finished":
-                assignments.append("finished_at = now()")
+                assignments.append("j.finished_at = datetime()")
             elif name == "current_item":
-                assignments.append("current_item = %s, current_started_at = CASE WHEN %s::text IS NULL THEN NULL ELSE now() END")
-                params.extend([value, value])
+                assignments.append(
+                    f"j.current_item = $v{index}, j.current_started_at = CASE WHEN $v{index} IS NULL THEN null ELSE datetime() END"
+                )
+                params[f"v{index}"] = value
+            elif re.fullmatch(r"[a-z_]+", name):
+                assignments.append(f"j.{name} = $v{index}")
+                params[f"v{index}"] = json.dumps(value) if isinstance(value, dict) else value
             else:
-                assignments.append(f"{name} = %s")
-                params.append(Jsonb(value) if isinstance(value, dict) else value)
-        with self.database.connect() as connection:
-            connection.execute(
-                f"UPDATE import_jobs SET {', '.join(assignments)} WHERE job_id = %s", (*params, job_id)
-            )
+                raise ValueError(f"Not a job field: {name!r}")
+        self.graph.run(f"MATCH (j:ImportJob {{user: $user, job_id: $id}}) SET {', '.join(assignments)}", id=job_id, **params)
 
     # Each job with how many files it has processed and a count per outcome.
-    _JOB_SELECT = """SELECT j.job_id, j.kind, j.source, j.status, j.total, j.error,
-            j.created_at, j.started_at, j.finished_at, j.current_item, j.current_started_at,
-            (SELECT count(*) FROM import_items i WHERE i.job_id = j.job_id) AS processed,
-            coalesce((SELECT jsonb_object_agg(outcome, n) FROM (
-                SELECT outcome, count(*) AS n FROM import_items i
-                WHERE i.job_id = j.job_id GROUP BY outcome) counts), '{}'::jsonb) AS outcomes
-        FROM import_jobs j"""
+    def _jobs(self, where: str, tail: str = "", **params: Any) -> list[Row]:
+        found = self.graph.run(
+            f"""MATCH (j:ImportJob {{user: $user}}) WHERE {where}
+                OPTIONAL MATCH (j)-[:ITEM]->(i:ImportItem)
+                WITH j, i.outcome AS outcome, count(i) AS n
+                WITH j, sum(n) AS processed, collect(CASE WHEN outcome IS NULL THEN NULL ELSE [outcome, n] END) AS counts
+                RETURN {self.JOB} AS job, processed, counts ORDER BY j.created_at DESC {tail}""",
+            **params,
+        )
+        return [{**row["job"], "processed": row["processed"], "outcomes": dict(row["counts"])} for row in found]
 
     def job(self, job_id: str) -> Row | None:
-        return self.fetch_one(f"{self._JOB_SELECT} WHERE j.job_id::text = %s", (job_id,))
+        found = self._jobs("j.job_id = $id", id=job_id)
+        return found[0] if found else None
 
     def jobs(self, limit: int) -> list[Row]:
-        return self.fetch_all(f"{self._JOB_SELECT} ORDER BY j.created_at DESC LIMIT %s", (limit,))
+        return self._jobs("true", "LIMIT $limit", limit=limit)
 
     def items(self, job_id: str) -> list[Row]:
-        return self.fetch_all(
-            """SELECT source, source_id, name, path, outcome, document_name, error, created_at, position
-               FROM import_items WHERE job_id::text = %s ORDER BY item_id""",
-            (job_id,),
+        found = self.graph.run(
+            f"MATCH (:ImportJob {{user: $user, job_id: $id}})-[:ITEM]->(i:ImportItem) RETURN {self.ITEM} AS row ORDER BY i.seq",
+            id=job_id,
         )
+        return [row["row"] for row in found]
 
     def record_item(self, job_id: str, item: dict[str, Any]) -> None:
-        with self.database.connect() as connection:
-            connection.execute(
-                """INSERT INTO import_items (job_id, source, source_id, content_md5, name, path,
-                       outcome, document_name, error, position)
-                   VALUES (%(job_id)s, %(source)s, %(source_id)s, %(content_md5)s, %(name)s, %(path)s,
-                       %(outcome)s, %(document_name)s, %(error)s, %(position)s)
-                   ON CONFLICT (job_id, position) DO NOTHING""",
-                {
-                    "job_id": job_id,
-                    **{key: item.get(key) for key in (
-                        "source", "source_id", "content_md5", "name", "path", "outcome", "document_name", "error",
-                        "position",
-                    )},
-                },
-            )
+        values = {
+            key: item.get(key)
+            for key in ("source", "source_id", "content_md5", "name", "path", "outcome", "document_name", "error", "position")
+        }
+        self.graph.run(
+            """MATCH (j:ImportJob {user: $user, job_id: $id})
+               WHERE $values.position IS NULL OR NOT EXISTS { (j)-[:ITEM]->(:ImportItem {position: $values.position}) }
+               SET j.item_count = coalesce(j.item_count, 0) + 1
+               CREATE (j)-[:ITEM]->(i:ImportItem {user: $user, job_id: $id, seq: j.item_count, created_at: datetime()})
+               SET i += $values""",
+            id=job_id, values=values,
+        )
 
     def already_imported(self, source: str, source_id: str, content_md5: str | None) -> Row | None:
         """The earlier import of this exact file version, if any."""
-        return self.fetch_one(
-            """SELECT name, document_name, created_at FROM import_items
-               WHERE source = %s AND source_id = %s AND outcome = ANY(%s)
-                 AND (%s::text IS NULL OR content_md5 IS NOT DISTINCT FROM %s)
-               ORDER BY item_id DESC LIMIT 1""",
-            (source, source_id, list(self.IMPORTED_OUTCOMES), content_md5, content_md5),
+        found = self.graph.run(
+            """MATCH (i:ImportItem {user: $user, source: $source, source_id: $source_id})
+               WHERE i.outcome IN $outcomes AND ($md5 IS NULL OR i.content_md5 = $md5)
+               RETURN i {.name, .document_name, .created_at} AS row ORDER BY i.created_at DESC, i.seq DESC LIMIT 1""",
+            source=source, source_id=source_id, outcomes=list(self.IMPORTED_OUTCOMES), md5=content_md5,
         )
+        return found[0]["row"] if found else None
 
 
 class ChunkRepository(Repository):
     """Embedded passages of every document, for semantic and hybrid search."""
 
-    # What the passages are built from; a change means the document needs new embeddings.
-    FINGERPRINT = """md5(concat_ws(E'\\x1f', d.title, d.summary, d.doc_type, d.financial_year, d.issuer,
-        d.document_date::text, d.extracted::text, array_to_string(d.page_texts, E'\\x1e')))"""
-    SOURCE_COLUMNS = (
-        "d.document_id, d.name, d.title, d.summary, d.doc_type, d.financial_year, d.issuer, "
-        "d.document_date, d.extracted, d.page_texts"
-    )
-
-    @staticmethod
-    def vector(values: list[float]) -> str:
-        return "[" + ",".join(repr(float(value)) for value in values) + "]"
-
     def pending(self, model: str, limit: int) -> list[Row]:
         """Documents with no passages from ``model`` matching their current content."""
-        return self.fetch_all(
-            f"""SELECT {self.SOURCE_COLUMNS}, {self.FINGERPRINT} AS fingerprint
-                FROM document_metadata d
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM document_chunks c
-                    WHERE c.document_id = d.document_id AND c.embedding_model = %s
-                      AND c.source_md5 = {self.FINGERPRINT})
-                ORDER BY d.updated_at DESC LIMIT %s""",
-            (model, limit),
-        )
+        with self.graph.transaction() as tx:
+            found = tx.run(
+                """MATCH (d:Document {user: $user})
+                   WHERE NOT EXISTS { (d)-[:PASSAGE]->(:Passage {embedding_model: $model, source_md5: d.content_md5}) }
+                   WITH d ORDER BY d.updated_at DESC LIMIT $limit
+                   OPTIONAL MATCH (d)-[:PAGE]->(p:Page) WITH d, p ORDER BY p.number
+                   RETURN d {.document_id, .name, .title, .summary, .doc_type, .financial_year, .issuer, .document_date,
+                             fingerprint: d.content_md5, updated_at: d.updated_at} AS d,
+                          collect(p.text) AS page_texts
+                   ORDER BY d.updated_at DESC""",
+                model=model, limit=limit,
+            )
+            details = fact_graph.read(tx, [row["d"]["document_id"] for row in found])
+        documents = []
+        for row in found:
+            document = row["d"]
+            document.pop("updated_at")
+            documents.append({**document, "extracted": details.get(document["document_id"], {}), "page_texts": row["page_texts"]})
+        return documents
 
     def replace(self, document_id: str, fingerprint: str, model: str, chunks: list[tuple[int, str, list[float]]]) -> None:
         """Swap a document's passages for new ones in one transaction."""
-        with self.database.connect() as connection:
-            connection.execute("DELETE FROM document_chunks WHERE document_id = %s", (document_id,))
+        with self.graph.transaction() as tx:
+            tx.run("MATCH (:Document {user: $user, document_id: $id})-[:PASSAGE]->(p:Passage) DETACH DELETE p", id=document_id)
             if not chunks:
                 return
-            with connection.cursor() as cursor:
-                cursor.executemany(
-                    """INSERT INTO document_chunks
-                           (document_id, chunk_index, page, content, source_md5, embedding_model, embedding)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s::vector)""",
-                    [
-                        (document_id, index, page, content, fingerprint, model, self.vector(embedding))
-                        for index, (page, content, embedding) in enumerate(chunks)
-                    ],
-                )
+            tx.run(
+                """MATCH (d:Document {user: $user, document_id: $id})
+                   UNWIND range(0, size($chunks) - 1) AS index
+                   WITH d, index, $chunks[index] AS chunk
+                   CREATE (d)-[:PASSAGE]->(p:Passage {user: $user, document_id: $id, uid: $id + ':' + toString(index),
+                          chunk_index: index, page: chunk.page, content: chunk.content, source_md5: $fingerprint,
+                          embedding_model: $model, embedding: chunk.embedding})""",
+                id=document_id, fingerprint=fingerprint, model=model,
+                chunks=[{"page": page, "content": content, "embedding": [float(value) for value in embedding]}
+                        for page, content, embedding in chunks],
+            )
 
     def forget(self, names: list[str] | None = None) -> int:
         """Drop passages so the indexer embeds those documents (or all) again."""
-        with self.database.connect() as connection:
-            if names:
-                cursor = connection.execute(
-                    """DELETE FROM document_chunks c USING document_metadata d
-                       WHERE c.document_id = d.document_id AND d.name = ANY(%s)""",
-                    (names,),
-                )
-            else:
-                cursor = connection.execute("DELETE FROM document_chunks")
-            return cursor.rowcount
+        return self.graph.run(
+            """MATCH (d:Document {user: $user})-[:PASSAGE]->(p:Passage) WHERE $names IS NULL OR d.name IN $names
+               DETACH DELETE p RETURN count(p) AS n""",
+            names=names or None,
+        )[0]["n"]
 
     def status(self, model: str) -> Row:
-        return self.fetch_one(
-            f"""SELECT
-                    (SELECT count(*) FROM document_metadata) AS documents,
-                    (SELECT count(*) FROM document_metadata d WHERE EXISTS (
-                        SELECT 1 FROM document_chunks c WHERE c.document_id = d.document_id
-                          AND c.embedding_model = %s AND c.source_md5 = {self.FINGERPRINT})) AS indexed,
-                    (SELECT count(*) FROM document_chunks WHERE embedding_model = %s) AS chunks""",
-            (model, model),
-        )
+        return self.graph.run(
+            """MATCH (d:Document {user: $user})
+               OPTIONAL MATCH (d)-[:PASSAGE]->(p:Passage {embedding_model: $model})
+               WITH d, count(p) AS passages,
+                    EXISTS { (d)-[:PASSAGE]->(:Passage {embedding_model: $model, source_md5: d.content_md5}) } AS indexed
+               RETURN count(d) AS documents, sum(CASE WHEN indexed THEN 1 ELSE 0 END) AS indexed, sum(passages) AS chunks"""
+        , model=model)[0]
 
     def search(
         self,
@@ -711,54 +750,86 @@ class ChunkRepository(Repository):
     ) -> list[Row]:
         """Rank visible passages by vector similarity, full-text match, or both (Reciprocal Rank Fusion).
 
-        Each list is ranked on its own: cosine distance (``<=>``) through the HNSW index,
-        and ``ts_rank_cd`` over the passage text. A passage scores 1 / (rrf_k + rank) in
-        every list it appears in; the sums decide the final order. With ``any_word``,
-        a passage matches the full-text side when it has any of the query's words (a
-        whole question rarely contains them all); otherwise every word is required.
+        Each list is ranked on its own: cosine similarity through the HNSW vector index,
+        and Lucene's score over the passage text. Both indexes rank everyone's passages,
+        so each reads ``OVERSAMPLE`` times the candidates and keeps the current person's
+        visible ones that pass the filters. A passage scores 1 / (rrf_k + rank) in every
+        list it appears in; the sums decide the final order. With ``any_word``, a passage
+        matches the full-text side when it has any of the query's words (a whole question
+        rarely contains them all); otherwise every word is required.
         """
-        filters = ["d.hidden = false", "c.embedding_model = %(model)s"]
-        params: dict[str, Any] = {"model": model, "candidates": candidates, "limit": limit, "k": rrf_k,
-                                  "text": query_text}
-        if doc_types:
-            filters.append("d.doc_type = ANY(%(doc_types)s)")
-            params["doc_types"] = doc_types
-        if financial_year:
-            filters.append("d.financial_year = %(financial_year)s")
-            params["financial_year"] = financial_year
-        where = " AND ".join(filters)
-        semantic = "SELECT NULL::bigint AS chunk_id, NULL::bigint AS rank, NULL::float AS similarity WHERE false"
-        if query_vector is not None:
-            params["vector"] = self.vector(query_vector)
-            semantic = f"""SELECT c.chunk_id,
-                    row_number() OVER (ORDER BY c.embedding <=> %(vector)s::vector) AS rank,
-                    1 - (c.embedding <=> %(vector)s::vector) AS similarity
-                FROM document_chunks c JOIN document_metadata d USING (document_id)
-                WHERE {where}
-                ORDER BY c.embedding <=> %(vector)s::vector LIMIT %(candidates)s"""
-        keyword = "SELECT NULL::bigint AS chunk_id, NULL::bigint AS rank WHERE false"
-        if query_text.strip():
-            keyword = f"""SELECT c.chunk_id,
-                    row_number() OVER (ORDER BY ts_rank_cd(c.search_vector, q) DESC) AS rank
-                FROM document_chunks c JOIN document_metadata d USING (document_id),
-                     {"to_tsquery('english', replace(plainto_tsquery('english', %(text)s)::text, ' & ', ' | '))"
-                      if any_word else "websearch_to_tsquery('english', %(text)s)"} q
-                WHERE {where} AND c.search_vector @@ q
-                ORDER BY ts_rank_cd(c.search_vector, q) DESC LIMIT %(candidates)s"""
-        with self.database.connect() as connection:
-            # Keep scanning the HNSW index until enough passages pass the filters.
-            connection.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
-            connection.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(max(40, candidates)),))
-            rows = connection.execute(
-                f"""WITH semantic AS ({semantic}), keyword AS ({keyword}),
-                    fused AS (
-                        SELECT chunk_id, s.similarity, s.rank AS semantic_rank, k.rank AS keyword_rank,
-                               coalesce(1.0 / (%(k)s + s.rank), 0) + coalesce(1.0 / (%(k)s + k.rank), 0) AS score
-                        FROM semantic s FULL OUTER JOIN keyword k USING (chunk_id))
-                    SELECT f.score, f.similarity, f.semantic_rank, f.keyword_rank,
-                           c.chunk_id, c.page, c.content, d.name, d.title, d.doc_type, d.financial_year, d.issuer
-                    FROM fused f JOIN document_chunks c USING (chunk_id) JOIN document_metadata d USING (document_id)
-                    ORDER BY f.score DESC, f.similarity DESC NULLS LAST LIMIT %(limit)s""",
-                params,
-            ).fetchall()
-        return [self.serialize(row) for row in rows]
+        keep = f"""WHERE p.user = $user AND p.embedding_model = $model
+            MATCH (d:Document {{user: $user, document_id: p.document_id}}) WHERE NOT d.hidden AND {TYPE_FILTERS}
+            RETURN p.uid AS uid, score ORDER BY score DESC LIMIT $candidates"""
+        params = {"model": model, "candidates": candidates, "doc_types": doc_types or None, "year": financial_year,
+                  "k": candidates * OVERSAMPLE}
+        semantic: list[Row] = []
+        keyword: list[Row] = []
+        with self.graph.transaction() as tx:
+            if query_vector is not None:
+                semantic = tx.run(
+                    f"CALL db.index.vector.queryNodes('{VECTOR_INDEX}', $k, $vector) YIELD node AS p, score {keep}",
+                    vector=[float(value) for value in query_vector], **params,
+                )
+            text = lucene_query(query_text, {"content": 1}, any_word) if query_text.strip() else ""
+            if text:
+                keyword = tx.run(
+                    f"CALL db.index.fulltext.queryNodes('passage_text', $text, {{limit: $k}}) YIELD node AS p, score {keep}",
+                    text=text, **params,
+                )
+            fused: dict[str, Row] = {}
+            for rank, row in enumerate(semantic, 1):
+                # Neo4j scores cosine as (1 + cos) / 2.
+                fused[row["uid"]] = {"semantic_rank": rank, "keyword_rank": None, "similarity": 2 * row["score"] - 1,
+                                     "score": 1.0 / (rrf_k + rank)}
+            for rank, row in enumerate(keyword, 1):
+                hit = fused.setdefault(row["uid"], {"semantic_rank": None, "keyword_rank": None, "similarity": None, "score": 0.0})
+                hit["keyword_rank"] = rank
+                hit["score"] += 1.0 / (rrf_k + rank)
+            best = sorted(fused, key=lambda uid: (fused[uid]["score"], fused[uid]["similarity"] or -2), reverse=True)[:limit]
+            if not best:
+                return []
+            found = tx.run(
+                """MATCH (d:Document {user: $user})-[:PASSAGE]->(p:Passage) WHERE p.uid IN $uids
+                   RETURN p.uid AS chunk_id, p.page AS page, p.content AS content, d.name AS name, d.title AS title,
+                          d.doc_type AS doc_type, d.financial_year AS financial_year, d.issuer AS issuer""",
+                uids=best,
+            )
+        passages = {row["chunk_id"]: row for row in found}
+        return [{**fused[uid], **passages[uid]} for uid in best if uid in passages]
+
+class SpendingRepository(Repository):
+    """Money out across every visible bank and card statement, grouped by who it went to.
+
+    A transaction listed in two overlapping statements counts once (same counterparty,
+    date, description, and amount).
+    """
+
+    SPENT = """MATCH (d:Document {user: $user, hidden: false})-[:DETAILS]->(:Details)-[:TRANSACTIONS]->(t:Fact)-[:WITH]->(c:Counterparty)
+        WHERE $year IS NULL OR d.financial_year = $year
+        WITH c, d, t, CASE WHEN t:CardTransaction THEN CASE WHEN t.kind = 'credit' THEN null ELSE t.amount END
+                           ELSE t.debit END AS spent
+        WHERE spent > 0
+        WITH c, t.date AS date, t.description AS description, spent, collect(d.name)[0] AS document"""
+
+    def recurring(self, financial_year: str | None, limit: int) -> list[Row]:
+        """Counterparties paid more than once, the most spent on first."""
+        return self.graph.run(
+            f"""{self.SPENT}
+                WITH c, count(*) AS times, sum(spent) AS total, max(spent) AS largest, min(date) AS first, max(date) AS last,
+                     collect(DISTINCT substring(date, 0, 7)) AS months, collect(DISTINCT document) AS documents
+                WHERE times >= 2
+                RETURN c.name AS counterparty, times, size(months) AS months, round(total, 2) AS total,
+                       largest, first, last, documents
+                ORDER BY total DESC LIMIT $limit""",
+            year=financial_year, limit=limit,
+        )
+
+    def largest(self, financial_year: str | None, limit: int) -> list[Row]:
+        """Single payments, the largest first."""
+        return self.graph.run(
+            f"""{self.SPENT}
+                RETURN c.name AS counterparty, date, description, spent AS amount, document
+                ORDER BY amount DESC LIMIT $limit""",
+            year=financial_year, limit=limit,
+        )

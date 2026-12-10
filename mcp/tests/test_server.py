@@ -55,7 +55,6 @@ class ServerTestCase(ServerTestCaseHelpers, unittest.TestCase):
         self.root.mkdir(parents=True)
         self.config = AppConfig(
             document_dir=self.root.parent,
-            database_url="postgresql://test",
             ollama_url="http://ollama:11434",
             document_model="test-model",
             public_base_url="https://lexia.example.test/vault",

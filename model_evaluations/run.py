@@ -1,6 +1,7 @@
 """Run one Lexia pipeline variant over every stored document; write JSONL, never touch the DB.
 
 usage: python run.py <variant: old|new> <model> <out.jsonl> [--user u_owner] [--names names.txt]
+(GRAPH_URL and GRAPH_PASSWORD as the backend has them.)
 The variant's code must be on sys.path (PYTHONPATH) before this runs: the current
 mcp/app to compare models, or two copies of it to compare code. Both variants run the
 pipeline as the app does (DocumentAnalyzer with the app's settings); only the code on
@@ -14,7 +15,7 @@ import time
 import traceback
 from pathlib import Path
 
-import psycopg
+from neo4j import GraphDatabase
 
 from app.core.config import AppConfig
 from app.core.models import MetadataRules
@@ -28,7 +29,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("variant", choices=["old", "new"])
 parser.add_argument("model")
 parser.add_argument("out", type=Path)
-parser.add_argument("--user", default="u_owner", help="whose documents: the schema and folder name")
+parser.add_argument("--user", default="u_owner", help="whose documents: their folder name, u_<id>")
 parser.add_argument("--names", type=Path, help="a file of document names, one per line, to keep to")
 options = parser.parse_args()
 variant, model, out_path = options.variant, options.model, options.out
@@ -44,8 +45,12 @@ pipeline = DocumentPipeline(
     MetadataRules(config.max_tags, config.search_stop_words),
 )
 
-with psycopg.connect(config.database_url) as conn:
-    stored = dict(conn.execute(f"SELECT name, doc_type FROM {options.user}.document_metadata").fetchall())
+with GraphDatabase.driver(config.graph_url, auth=("neo4j", config.graph_password)) as driver:
+    records, _, _ = driver.execute_query(
+        "MATCH (d:Document {user: $user}) RETURN d.name AS name, d.doc_type AS doc_type",
+        user=options.user.removeprefix("u_"),
+    )
+    stored = {record["name"]: record["doc_type"] for record in records}
 
 done = set()
 if out_path.exists():
