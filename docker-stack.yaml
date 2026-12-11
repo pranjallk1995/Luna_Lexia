@@ -6,12 +6,10 @@
 # The backend (luna-lexia-mcp) runs once: it reads documents on the GPU and runs imports, which two at once would do twice. An update starts the new one first and
 # stops the old one when the new one is healthy (a few seconds of overlap), and rolls back if it never is.
 #
-# The graph (luna-lexia-graph, Neo4j Community) holds every person's documents, their extracted details as linked
-# facts, and the passages semantic search embeds. It runs once and stops before its replacement starts: two Neo4j
-# processes cannot open one store.
+# Every person's documents, their extracted details as linked facts, and the passages semantic search embeds are
+# in Luna Sentia's Neo4j graph (luna-sentia-graph), where Lexia signs in as its own user, lunalexia.
 #
-# Ports are the proxy's (127.0.0.1:18501 for the page, 18001 for the MCP server, 19474 for Neo4j Browser and 19687
-# for the Bolt connection it makes): Swarm can only publish on
+# Ports are the proxy's (127.0.0.1:18501 for the page, 18001 for the MCP server): Swarm can only publish on
 # every interface, so the stack publishes none. docker-compose.yaml still serves ./luna.sh start --watch.
 # The GPU: Docker's default runtime is nvidia, and NVIDIA_VISIBLE_DEVICES asks it for the GPU, as gpus: all did;
 # a Swarm GPU resource would let only one service hold this machine's one GPU.
@@ -59,7 +57,8 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GRAPH_PASSWORD: ${GRAPH_PASSWORD:-lunalexia-dev}
-      GRAPH_URL: bolt://luna-lexia-graph:7687
+      GRAPH_URL: bolt://luna-sentia-graph:7687
+      GRAPH_USER: lunalexia
       LUNA_SSO_INTERNAL_URL: ${LUNA_SSO_INTERNAL_URL:-http://luna-sentia-auth:8000}
       LUNA_SSO_URL: ${LUNA_SSO_URL:-http://localhost:19001}
       LUNALEXIA_API_TOKEN: ${LUNALEXIA_API_TOKEN:-lunalexia-dev-token-for-localhost-only}
@@ -86,39 +85,6 @@ services:
     deploy:
       replicas: 1
       <<: *update
-
-  graph:
-    image: neo4j:5.26.35-community
-    environment:
-      # The password only takes effect when the graph is first created; see the README to change it later.
-      NEO4J_AUTH: neo4j/${GRAPH_PASSWORD:-lunalexia-dev}
-      NEO4J_server_memory_heap_initial__size: 512m
-      NEO4J_server_memory_heap_max__size: 1g
-      NEO4J_server_memory_pagecache_size: 512m
-      # Neo4j Browser (http://localhost:19474) connects back to Bolt through the proxy.
-      NEO4J_server_bolt_advertised__address: localhost:19687
-    volumes:
-      - graph_data:/data
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7474"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
-    networks:
-      sentia_network:
-        aliases: [luna-lexia-graph]
-    deploy:
-      replicas: 1
-      update_config:
-        order: stop-first
-        failure_action: rollback
-        monitor: 30s
-      rollback_config:
-        order: stop-first
-      restart_policy:
-        condition: any
-        delay: 5s
 
   # The master: every request goes here while it is healthy.
   ui:
@@ -153,6 +119,3 @@ volumes:
   download_data:
     external: true
     name: luna_lexia_download_data
-  # Made by the stack on first deploy.
-  graph_data:
-    name: luna_lexia_graph_data

@@ -28,9 +28,9 @@ building a spending analysis through Lexia's tools. Select it for the sharper vi
 - **Checks them:** net pay against gross minus deductions, balances against transactions, totals against lines.
   Anything that doesn't add up is flagged for review.
 - **Search by words or meaning**, and ask questions answered from your own documents, with sources.
-- **A graph of what's in them:** extracted details live in a Neo4j graph, every transaction linked to who it was
-  with and every lab result to its test, so "which payment recurs and costs the most" is one query. Look around
-  in Neo4j Browser at <http://localhost:19474>.
+- **A graph of what's in them:** extracted details live in Luna Sentia's Neo4j graph, every transaction linked to
+  who it was with and every lab result to its test, so "which payment recurs and costs the most" is one query. Look
+  around in Neo4j Browser at <http://localhost:19474>, or from the Graph link on Sentia's card in Luna Unia.
 - **Never the same document twice:** a statement downloaded again, with other bytes but the same text, is
   recognised; your assistant can check before adding one.
 - **Browse and correct:** sort by relevance, date, size or name; favourite, hide, rename, and edit any extracted field.
@@ -44,8 +44,8 @@ The full list of types, with what each extracts and checks, is in
 
 ## Quickstart
 
-Lexia runs on [Luna Sentia](https://github.com/pranjallk1995/Luna_Sentia), which provides its model and sign-in;
-Lexia brings its own graph database (Neo4j). On one machine you need no `.env`:
+Lexia runs on [Luna Sentia](https://github.com/pranjallk1995/Luna_Sentia), which provides its model, sign-in and
+graph database (Neo4j, where Lexia has its own user). On one machine you need no `.env`:
 
 ```sh
 git clone https://github.com/pranjallk1995/Luna_Sentia.git

@@ -39,7 +39,7 @@ class LunaLexiaApplication:
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
-        self.graph = Graph(config.graph_url, config.graph_password, config.embedding_dimensions)
+        self.graph = Graph(config.graph_url, config.graph_password, config.embedding_dimensions, config.graph_user)
         self.graph.initialize()
         reader = DocumentReader()
         with tenancy.acting_as(tenancy.OWNER):

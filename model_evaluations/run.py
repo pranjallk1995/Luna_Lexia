@@ -1,7 +1,7 @@
 """Run one Lexia pipeline variant over every stored document; write JSONL, never touch the DB.
 
 usage: python run.py <variant: old|new> <model> <out.jsonl> [--user u_owner] [--names names.txt]
-(GRAPH_URL and GRAPH_PASSWORD as the backend has them.)
+(GRAPH_URL, GRAPH_USER and GRAPH_PASSWORD as the backend has them.)
 The variant's code must be on sys.path (PYTHONPATH) before this runs: the current
 mcp/app to compare models, or two copies of it to compare code. Both variants run the
 pipeline as the app does (DocumentAnalyzer with the app's settings); only the code on
@@ -45,7 +45,7 @@ pipeline = DocumentPipeline(
     MetadataRules(config.max_tags, config.search_stop_words),
 )
 
-with GraphDatabase.driver(config.graph_url, auth=("neo4j", config.graph_password)) as driver:
+with GraphDatabase.driver(config.graph_url, auth=(config.graph_user, config.graph_password)) as driver:
     records, _, _ = driver.execute_query(
         "MATCH (d:Document {user: $user}) RETURN d.name AS name, d.doc_type AS doc_type",
         user=options.user.removeprefix("u_"),

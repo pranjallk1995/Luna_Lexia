@@ -2,7 +2,7 @@
 
 usage (in a container on luna_sentia_network, with psycopg installed beside the app):
     POSTGRES_URL=postgresql://lunalexia:...@luna-sentia-db:5432/lunalexia \\
-    GRAPH_URL=bolt://luna-lexia-graph:7687 GRAPH_PASSWORD=... python scripts/postgres_to_graph.py [--fresh]
+    GRAPH_URL=bolt://luna-sentia-graph:7687 GRAPH_PASSWORD=... python scripts/postgres_to_graph.py [--fresh]
 
 Every person's schema (u_<id>) is copied through the same repositories the app writes
 with, so each document's extracted details become facts. Document IDs (public links),
@@ -125,7 +125,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--fresh", action="store_true", help="empty the graph before copying")
     options = parser.parse_args()
-    graph = Graph(os.environ["GRAPH_URL"], os.environ["GRAPH_PASSWORD"], int(os.getenv("EMBEDDING_DIMENSIONS", "1024")))
+    graph = Graph(
+        os.environ["GRAPH_URL"],
+        os.environ["GRAPH_PASSWORD"],
+        int(os.getenv("EMBEDDING_DIMENSIONS", "1024")),
+        os.getenv("GRAPH_USER", "lunalexia"),
+    )
     if options.fresh:
         with graph.driver.session() as session:
             session.run("MATCH (n) CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS").consume()

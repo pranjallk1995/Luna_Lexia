@@ -74,7 +74,7 @@ def rows(records: list[Record]) -> list[Row]:
 class Graph:
     """Run Cypher as the current person, one transaction at a time."""
 
-    def __init__(self, url: str, password: str, embedding_dimensions: int, user: str = "neo4j") -> None:
+    def __init__(self, url: str, password: str, embedding_dimensions: int, user: str = "lunalexia") -> None:
         # Missing-property warnings are expected: optional fields are simply absent on a node.
         self.driver = GraphDatabase.driver(url, auth=(user, password), notifications_min_severity="OFF")
         self.embedding_dimensions = embedding_dimensions

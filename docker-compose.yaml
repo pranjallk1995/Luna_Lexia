@@ -10,7 +10,9 @@ services:
     environment:
       LUNA_SSO_URL: ${LUNA_SSO_URL:-http://localhost:19001}
       LUNA_SSO_INTERNAL_URL: ${LUNA_SSO_INTERNAL_URL:-http://luna-sentia-auth:8000}
-      GRAPH_URL: bolt://luna-lexia-graph:7687
+      # Luna Sentia's graph: Lexia's own user there (Sentia's graph-init creates it, with LUNALEXIA_GRAPH_PASSWORD).
+      GRAPH_URL: bolt://luna-sentia-graph:7687
+      GRAPH_USER: lunalexia
       GRAPH_PASSWORD: ${GRAPH_PASSWORD:-lunalexia-dev}
       DOCUMENT_DIR: /data/documents
       OLLAMA_URL: ${OLLAMA_URL:-http://luna-sentia-ollama:11434}
@@ -59,37 +61,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
-    depends_on:
-      graph:
-        condition: service_healthy
-
-  # Every person's documents, their extracted details as linked facts, and the passages semantic search embeds.
-  # Neo4j Browser: http://localhost:19474 (user neo4j, GRAPH_PASSWORD).
-  graph:
-    image: neo4j:5.26.35-community
-    restart: unless-stopped
-    environment:
-      # The password only takes effect when the graph is first created; see the README to change it later.
-      NEO4J_AUTH: neo4j/${GRAPH_PASSWORD:-lunalexia-dev}
-      NEO4J_server_memory_heap_initial__size: 512m
-      NEO4J_server_memory_heap_max__size: 1g
-      NEO4J_server_memory_pagecache_size: 512m
-      NEO4J_server_bolt_advertised__address: localhost:19687
-    ports:
-      - "127.0.0.1:19474:7474"
-      - "127.0.0.1:19687:7687"
-    volumes:
-      - graph_data:/data
-    networks:
-      sentia_network:
-        aliases:
-          - luna-lexia-graph
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7474"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
       start_period: 30s
 
   ui:
@@ -149,8 +120,6 @@ volumes:
     name: luna_lexia_document_data
   download_data:
     name: luna_lexia_download_data
-  graph_data:
-    name: luna_lexia_graph_data
 
 networks:
   sentia_network:

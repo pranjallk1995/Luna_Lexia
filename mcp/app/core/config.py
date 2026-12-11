@@ -78,8 +78,10 @@ class AppConfig:
     ollama_url: str
     document_model: str
     public_base_url: str = ""
-    # The Neo4j graph that holds every person's documents, their extracted details, and passages.
-    graph_url: str = "bolt://luna-lexia-graph:7687"
+    # Luna Sentia's Neo4j graph, which holds every person's documents, their extracted details, and passages;
+    # Lexia signs in as its own user there (Sentia's graph-init creates it).
+    graph_url: str = "bolt://luna-sentia-graph:7687"
+    graph_user: str = "lunalexia"
     graph_password: str = "lunalexia-dev"
     api_token: str = ""
     # Lets Luna Socia add documents (POST /api/companion/documents) and nothing else: LUNALEXIA_COMPANION_TOKEN,
@@ -180,7 +182,7 @@ class AppConfig:
     @classmethod
     def from_env(cls) -> "AppConfig":
         """Build and validate backend configuration from the environment."""
-        graph_url = os.getenv("GRAPH_URL", "bolt://luna-lexia-graph:7687").strip()
+        graph_url = os.getenv("GRAPH_URL", "bolt://luna-sentia-graph:7687").strip()
         refuse(urlparse(graph_url).scheme not in {"bolt", "neo4j"}, "GRAPH_URL must be a bolt:// or neo4j:// URL.")
         ollama_url = os.getenv("OLLAMA_URL", "http://luna-sentia-ollama:11434").rstrip("/")
         parsed = urlparse(ollama_url)
@@ -223,6 +225,7 @@ class AppConfig:
             mcp_public_url=mcp_public_url,
             document_dir=Path(os.getenv("DOCUMENT_DIR", "/data/documents")),
             graph_url=graph_url,
+            graph_user=os.getenv("GRAPH_USER", "lunalexia").strip() or "lunalexia",
             graph_password=os.getenv("GRAPH_PASSWORD", "lunalexia-dev"),
             ollama_url=ollama_url,
             document_model=document_model,
