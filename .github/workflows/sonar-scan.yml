@@ -1,5 +1,7 @@
-# Analyse this repository with SonarQube on every push to main; the steps are shared in Luna Sentia's sonar.yml.
-name: SonarQube
+# Test this repository on every push to main: its code quality tests (SonarQube, Luna Sentia's sonar.yml), then
+# its deploy tests (Luna Sentia's run-check.yml): Sentia deployed alone, then Sentia and this app, with luna.sh
+# on a fresh runner, as the default owner without Google OAuth, and checked.
+name: Tests
 
 on:
   push:
@@ -9,14 +11,22 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces an analysis still running.
+# A newer push replaces tests still running.
 concurrency:
   group: sonar-${{ github.repository }}
   cancel-in-progress: true
 
 jobs:
-  sonar:
+  quality:
     uses: pranjallk1995/Luna_Sentia/.github/workflows/sonar.yml@main
     with:
       app: lexia
     secrets: inherit
+
+  # After the code quality tests, even when SonarQube could not be reached.
+  deploy:
+    needs: quality
+    if: ${{ !cancelled() }}
+    uses: pranjallk1995/Luna_Sentia/.github/workflows/run-check.yml@main
+    with:
+      app: lexia
