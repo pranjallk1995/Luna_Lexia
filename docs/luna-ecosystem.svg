@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1656 1166" width="1656" height="1166" role="img" aria-label="Clients reach eight Luna apps through a Cloudflare tunnel. Luna Unia, one home page, checks which Luna apps are running and opens each one with the shared sign-in. Seven apps run a React UI and a FastMCP service; Luna Socia, the owner's chat with Luna, is one service. All share luna_sentia_network and rely on Luna Sentia for sign-on, PostgreSQL, Ollama and its image service; Luna Lexia keeps its documents and their extracted details as linked facts in Sentia's Neo4j graph, as its own user, browsable in Neo4j Browser (:19474). Every model call goes through Sentia's model monitor, which times it, samples the GPU, keeps Socia's chat model, an uncensored Qwen3 8B, resident, and passes the call on to Ollama. Socia's pictures come from Qwen-Image 2.1 in Sentia's image service (diffusers), which takes turns with Ollama on the GPU, reading the prompt and drawing in two processes that each give the GPU back. Visia's SigLIP 2, Vibia's CLAP and Lexia's Docling run inside those apps in processes that exit when idle. Luna Vibia tells Luna Lumia the mood and beats of the playing track. Luna Vita reads the lab reports Luna Lexia stores, their results and PDFs, for its health reports page. Luna Eurekia keeps chapters of AI conversations: a LangGraph workflow asks the assistant for each part over MCP, and Sentia's embedding model makes them searchable by meaning. Luna Visia stores the pictures Vita, Lumia, Vibia and Eurekia show, each tagged with the app's name. Luna Socia signs in to the other apps' MCP servers, except Eurekia's, and Sentia's, as the owner with OAuth, so Luna can use their tools in the chat. Sentia's proxy (Caddy) holds every app's 127.0.0.1 ports and sends each request to the app's master page, or to its backup while the master is replaced; every app runs as a Docker Swarm stack. SonarQube (:19003) analyses every app's code each night and, through GitHub Actions, on every push.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1656 1166" width="1656" height="1166" role="img" aria-label="Clients reach eight Luna apps through a Cloudflare tunnel. Luna Unia, one home page, checks which Luna apps are running and opens each one with the shared sign-in. Seven apps run a React UI and a FastMCP service; Luna Socia, the owner's chat with Luna, is one service. All share luna_sentia_network and rely on Luna Sentia for sign-on, PostgreSQL, Ollama and its image service; Luna Lexia keeps its documents and their extracted details as linked facts in Sentia's Neo4j graph, as its own user, browsable in Neo4j Browser (:19474). Every model call goes through Sentia's model monitor, which times it, samples the GPU, keeps Socia's chat model, an uncensored Qwen3 8B, resident, and passes the call on to Ollama. Socia's pictures come from Qwen-Image 2.1 in Sentia's image service (diffusers), which takes turns with Ollama on the GPU, reading the prompt and drawing in two processes that each give the GPU back. Visia's SigLIP 2, Vibia's CLAP and Lexia's Docling run inside those apps in processes that exit when idle. Luna Vibia tells Luna Lumia the mood and beats of the playing track. Luna Vita reads the lab reports Luna Lexia stores, their results and PDFs, for its health reports page. Luna Scientia keeps chapters of AI conversations: a LangGraph workflow asks the assistant for each part over MCP, and Sentia's embedding model makes them searchable by meaning; it also keeps each person's own notes and has a scientific calculator. Luna Visia stores the pictures Vita, Lumia, Vibia and Scientia show, each tagged with the app's name. Luna Socia signs in to the other apps' MCP servers, except Scientia's, and Sentia's, as the owner with OAuth, so Luna can use their tools in the chat. Sentia's proxy (Caddy) holds every app's 127.0.0.1 ports and sends each request to the app's master page, or to its backup while the master is replaced; every app runs as a Docker Swarm stack. SonarQube (:19003) analyses every app's code each night and, through GitHub Actions, on every push.">
   <style>
 svg{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 .b{font-weight:600}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
@@ -141,8 +141,8 @@ svg{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
   <text class="m" x="1122" y="480" text-anchor="middle">luna-vibia-mcp :18004</text>
   <text class="s" x="1122" y="500" text-anchor="middle">LangGraph: CLAP + caption</text>
   <text class="s" x="1122" y="516" text-anchor="middle">on the GPU, exits when idle</text>
-  <text class="t b" x="1318" y="338" text-anchor="middle">Luna Eurekia</text>
-  <text class="s" x="1318" y="354" text-anchor="middle">chapters of AI conversations</text>
+  <text class="t b" x="1318" y="338" text-anchor="middle">Luna Scientia</text>
+  <text class="s" x="1318" y="354" text-anchor="middle">AI chapters · notes · calculator</text>
   <rect class="app" x="1226" y="364" width="184" height="42" rx="6"/>
   <text class="t" x="1318" y="382" text-anchor="middle">React UI</text>
   <text class="m" x="1318" y="398" text-anchor="middle">:18508</text>
@@ -150,7 +150,7 @@ svg{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
   <text class="s" x="1326" y="424" text-anchor="start">REST + bearer token</text>
   <rect class="box" x="1226" y="444" width="184" height="82" rx="6"/>
   <text class="t b" x="1318" y="464" text-anchor="middle">FastMCP + REST</text>
-  <text class="m" x="1318" y="480" text-anchor="middle">luna-eurekia-mcp :18008</text>
+  <text class="m" x="1318" y="480" text-anchor="middle">luna-scientia-mcp :18008</text>
   <text class="s" x="1318" y="500" text-anchor="middle">LangGraph: asks the assistant</text>
   <text class="s" x="1318" y="516" text-anchor="middle">for a chapter, part by part</text>
   <text class="t b" x="1514" y="338" text-anchor="middle">Luna Socia</text>
@@ -183,7 +183,7 @@ svg{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
   <polyline class="xlink" points="62,526 62,618 1122,618 1122,530" marker-end="url(#ahl)"/>
   <text class="lk" x="1112" y="613" text-anchor="end">cover art URLs for Vibia</text>
   <polyline class="xlink" points="55,526 55,696 1298,696 1298,530" marker-end="url(#ahl)"/>
-  <text class="lk" x="1288" y="691" text-anchor="end">entry picture URLs for Eurekia</text>
+  <text class="lk" x="1288" y="691" text-anchor="end">entry picture URLs for Scientia</text>
   <polyline class="mlink" points="1142,526 1142,640 574,640 574,530" marker-end="url(#ahm)"/>
   <text class="lm" x="590" y="656" text-anchor="start">playing track's mood and beats for Lumia's lights</text>
   <polyline class="hlink" points="956,526 956,672 420,672 420,530" marker-end="url(#ahh)"/>
@@ -193,14 +193,14 @@ svg{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
   <line class="arrow" x1="160" y1="714" x2="160" y2="786" marker-end="url(#ah)"/>
   <text class="lbl" x="168" y="742" text-anchor="start">every UI: check luna_sso cookie</text>
   <line class="arrow" x1="470" y1="714" x2="470" y2="786" marker-end="url(#ah)"/>
-  <text class="lbl" x="478" y="742" text-anchor="start">every app: own role + database</text>
+  <text class="lbl" x="478" y="742" text-anchor="start">every app but Lexia: own role + database</text>
   <line class="arrow" x1="911" y1="714" x2="911" y2="786" marker-end="url(#ah)"/>
   <text class="lbl" x="903" y="736" text-anchor="end">Lexia: documents as linked facts,</text>
   <text class="lbl" x="903" y="750" text-anchor="end">as its own graph user</text>
   <line class="arrow" x1="1056" y1="714" x2="1056" y2="922" marker-end="url(#ah)"/>
   <text class="lbl" x="1064" y="736" text-anchor="start">Socia: pictures</text>
   <line class="arrow" x1="1421" y1="714" x2="1421" y2="786" marker-end="url(#ah)"/>
-  <text class="lbl" x="1413" y="736" text-anchor="end">Visia, Fiora, Lexia, Vibia, Eurekia, Socia's photos:</text>
+  <text class="lbl" x="1413" y="736" text-anchor="end">Visia, Fiora, Lexia, Vibia, Scientia, Socia's photos:</text>
   <text class="lbl" x="1413" y="750" text-anchor="end">vision, text, embeddings at 16k · Socia's chat: 8k</text>
   <rect class="zone" x="42" y="760" width="1572" height="286" rx="10"/>
   <text class="ct" x="520" y="778" text-anchor="start">LUNA SENTIA · STARTS FIRST</text>
@@ -215,9 +215,9 @@ svg{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
   <text class="t b" x="470" y="806" text-anchor="middle">PostgreSQL 17 + pgvector</text>
   <text class="m" x="470" y="821" text-anchor="middle">luna-sentia-db · no host port</text>
   <text class="m" x="470" y="837" text-anchor="middle">lunavisia · lunavita · lunalumia</text>
-  <text class="m" x="470" y="851" text-anchor="middle">lunafiora · lunalexia · lunavibia</text>
-  <text class="m" x="470" y="865" text-anchor="middle">lunaeurekia · lunasocia · lunaauth</text>
-  <text class="m" x="470" y="879" text-anchor="middle">lunamonitor · lunasonar</text>
+  <text class="m" x="470" y="851" text-anchor="middle">lunafiora · lunavibia · lunascientia</text>
+  <text class="m" x="470" y="865" text-anchor="middle">lunasocia · lunaauth · lunamonitor</text>
+  <text class="m" x="470" y="879" text-anchor="middle">lunasonar</text>
   <line class="arrow" x1="660" y1="838" x2="622" y2="838" marker-end="url(#ah)"/>
   <text class="s" x="641" y="831" text-anchor="middle">reads</text>
   <rect class="box" x="660" y="788" width="100" height="100" rx="8"/>
