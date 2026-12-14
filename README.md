@@ -12,7 +12,7 @@ invoices, policies, certificates, lab reports: Lexia reads each one with a local
 checked, structured record, and lets you and your AI assistant search, analyze and correct them.
 
 <p align="center">
-  <a href="docs/assets/luna-lexia-showcase.mp4"><img src="docs/assets/luna-lexia-showcase.webp" alt="Uploading and reading documents in Luna Lexia with a demo account, then asking a chat assistant for totals and a spending analysis" width="900"></a>
+  <a href="docs/assets/luna-lexia-showcase.mp4"><img src="docs/assets/luna-lexia-showcase.webp" alt="Luna Lexia on the owner's real vault with every value blurred: the library, a statement's extracted details, Lexia's data in Luna Sentia's Neo4j graph, and one real ask_documents run from hybrid search to a cited answer" width="900"></a>
 </p>
 
 <p align="center"><em>Uploading and reading documents (a demo account with made-up documents), then an assistant
