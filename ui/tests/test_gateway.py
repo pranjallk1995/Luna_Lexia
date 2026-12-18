@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import httpx
 from PIL import Image
@@ -22,6 +23,13 @@ class GatewayTestCase(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.document_dir = Path(directory.name) / "u_owner"
         self.document_dir.mkdir()
+        # The built app, which only the image has: a page of its own here, so tests pass from a checkout too.
+        static = Path(directory.name) / "static"
+        static.mkdir()
+        (static / "index.html").write_text("<!doctype html><title>Luna Lexia</title>")
+        patcher = mock.patch.object(UIConfig, "STATIC_DIR", static)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         Image.new("RGB", (64, 96), "white").save(self.document_dir / "a.png")
         Image.new("RGB", (64, 96), "white").save(self.document_dir / "doc.pdf", "PDF", save_all=True, append_images=[Image.new("RGB", (64, 96), "red")])
         self.backend_requests: list[httpx.Request] = []

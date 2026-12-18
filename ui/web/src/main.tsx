@@ -11,7 +11,7 @@ import "./styles.css";
 // An expired session sends the whole app back to its sign-in page.
 const onError = (error: unknown) => {
   if (error instanceof ApiError && error.status === 401) {
-    queryClient.invalidateQueries({ queryKey: ["session"] });
+    void queryClient.invalidateQueries({ queryKey: ["session"] });
   }
 };
 

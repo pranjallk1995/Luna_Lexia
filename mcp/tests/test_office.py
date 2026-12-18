@@ -77,6 +77,27 @@ class OfficeUploadTests(LexiaServiceTestCase):
         self.assertEqual(self.converter.calls, ["DOCX", "XLSX"])
 
 
+class ReproduciblePdfTests(unittest.TestCase):
+    """The same file converted in different seconds gives the same bytes: Calc also writes the conversion time into
+    the XMP metadata, and the conversion test failed whenever its two runs straddled a second (18 December)."""
+
+    @staticmethod
+    def converted(at: bytes) -> bytes:
+        return (b"%PDF-1.7\n/CreationDate (D:" + at.replace(b"-", b"").replace(b":", b"").replace(b"T", b"")
+                + b"+00'00')\n<xmp:CreateDate>" + at + b"Z</xmp:CreateDate><xmp:ModifyDate>" + at
+                + b"Z</xmp:ModifyDate><xmp:MetadataDate>" + at + b"Z</xmp:MetadataDate>\n"
+                + b"/ID [ <" + b"A" * 32 + b"> <" + b"B" * 32 + b"> ]\n%%EOF\n")
+
+    def test_dates_are_pinned_everywhere_without_changing_any_length(self):
+        first = self.converted(b"2026-12-18T07:23:30")
+        second = self.converted(b"2026-12-18T07:23:31")
+        pinned = OfficeConverter._reproducible(first, b"source")
+        self.assertEqual(pinned, OfficeConverter._reproducible(second, b"source"))
+        self.assertEqual(len(pinned), len(first))
+        self.assertNotIn(b"2026", pinned)
+        self.assertIn(b"<xmp:CreateDate>1970-01-01T00:00:00Z</xmp:CreateDate>", pinned)
+
+
 @unittest.skipUnless(shutil.which(AppConfig.OFFICE_BINARY), "LibreOffice is not installed")
 class LibreOfficeConversionTests(unittest.TestCase):
     def setUp(self):

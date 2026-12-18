@@ -18,7 +18,7 @@ class OfficeConverter:
     rendered, previewed, and shown to the vision model like any other document.
     Each sheet of a workbook becomes one page, so wide sheets are not split
     across pages. The output is reproducible: the creation date is pinned by
-    ``SOURCE_DATE_EPOCH`` (and, where Calc ignores it, rewritten) and the random
+    ``SOURCE_DATE_EPOCH`` (and, where Calc ignores it, rewritten, in the XMP metadata too) and the random
     PDF ID and checksum are replaced with a hash of the source, so converting the same file
     twice gives identical bytes and duplicate detection keeps working.
 
@@ -33,6 +33,8 @@ class OfficeConverter:
     PDF_ID = re.compile(rb"/ID\s*\[\s*<[0-9A-Fa-f]{32}>\s*<[0-9A-Fa-f]{32}>\s*\]")
     PDF_DATE = re.compile(rb"(/(?:CreationDate|ModDate)\s*\(D:)\d{14}")
     PDF_CHECKSUM = re.compile(rb"(/DocChecksum\s*/)[0-9A-Fa-f]{32}")
+    # The same dates in the XMP metadata (Calc writes the conversion time there too).
+    XMP_DATE = re.compile(rb"(<xmp:(?:CreateDate|ModifyDate|MetadataDate)>)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
 
     def __init__(self, profile_dir: Path = Path(tempfile.gettempdir()) / "lexia-libreoffice") -> None:
         self.profile_dir = profile_dir
@@ -83,5 +85,6 @@ class OfficeConverter:
         """
         digest = hashlib.md5(source, usedforsecurity=False).hexdigest().upper().encode()
         pdf = cls.PDF_DATE.sub(rb"\g<1>19700101000000", pdf)
+        pdf = cls.XMP_DATE.sub(rb"\g<1>1970-01-01T00:00:00", pdf)
         pdf = cls.PDF_CHECKSUM.sub(rb"\g<1>" + digest, pdf)
         return cls.PDF_ID.sub(b"/ID [ <" + digest + b"> <" + digest + b"> ]", pdf)

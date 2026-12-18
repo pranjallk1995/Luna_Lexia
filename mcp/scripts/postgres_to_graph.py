@@ -16,7 +16,6 @@ who already has documents in the graph is skipped.
 import argparse
 import json
 import os
-import sys
 
 import psycopg
 from psycopg.rows import dict_row
@@ -29,7 +28,7 @@ from app.data.repositories import ChunkRepository, DocumentRepository
 # Lexia 2.x's passage fingerprint: passages whose source_md5 still matches were current.
 OLD_FINGERPRINT = """md5(concat_ws(E'\\x1f', d.title, d.summary, d.doc_type, d.financial_year, d.issuer,
     d.document_date::text, d.extracted::text, array_to_string(d.page_texts, E'\\x1e')))"""
-RECORD_FIELDS = [name for name in DocumentRecord.__dataclass_fields__]
+RECORD_FIELDS = list(DocumentRecord.__dataclass_fields__)
 
 
 def copy_user(pg: psycopg.Connection, graph: Graph, schema: str) -> dict[str, int]:
@@ -148,4 +147,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

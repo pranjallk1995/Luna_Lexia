@@ -33,6 +33,8 @@ SEARCH_PAGE_CHARS = 100_000
 # How many index hits to read per wanted result: both indexes rank everyone's passages,
 # and only the current person's visible ones that pass the filters count.
 OVERSAMPLE = 20
+# The select() condition for one document.
+BY_ID = "d.document_id = $id"
 
 
 def lucene_query(text: str, fields: dict[str, float], any_word: bool = False) -> str:
@@ -46,12 +48,10 @@ def lucene_query(text: str, fields: dict[str, float], any_word: bool = False) ->
         if token.casefold() == "or":
             join_next = bool(groups)
             continue
-        sign = "-" if token.startswith("-") and len(token) > 1 else ("" if any_word else "+")
-        words = re.findall(r"\w+", token.casefold())
-        if not words:
+        found = lucene_clause(token, fields, any_word)
+        if found is None:
             continue
-        term = words[0] if len(words) == 1 else '"' + " ".join(words) + '"'
-        clause = "(" + " ".join(f"{field}:{term}" + (f"^{boost:g}" if boost != 1 else "") for field, boost in fields.items()) + ")"
+        sign, clause = found
         if join_next and sign != "-" and groups[-1][0] != "-":
             groups[-1] = (groups[-1][0], f"({groups[-1][1]} OR {clause})")
         else:
@@ -60,8 +60,25 @@ def lucene_query(text: str, fields: dict[str, float], any_word: bool = False) ->
     return " ".join(sign + clause for sign, clause in groups)
 
 
+def lucene_clause(token: str, fields: dict[str, float], any_word: bool) -> tuple[str, str] | None:
+    """One word or "quoted phrase" as its sign (-, + or none) and a clause over the weighted fields; None without
+    words."""
+    if token.startswith("-") and len(token) > 1:
+        sign = "-"
+    else:
+        sign = "" if any_word else "+"
+    words = re.findall(r"\w+", token.casefold())
+    if not words:
+        return None
+    term = words[0] if len(words) == 1 else '"' + " ".join(words) + '"'
+    weighted = (f"{field}:{term}" + (f"^{boost:g}" if boost != 1 else "") for field, boost in fields.items())
+    return sign, "(" + " ".join(weighted) + ")"
+
+
 def md5(*parts: Any) -> str:
-    return hashlib.md5("\x1f".join("" if part is None else str(part) for part in parts).encode()).hexdigest()
+    # A key for finding the same thing again, not a secret: MD5 is fine here.
+    joined = "\x1f".join("" if part is None else str(part) for part in parts)
+    return hashlib.md5(joined.encode(), usedforsecurity=False).hexdigest()
 
 
 def organization_key(issuer: str) -> str:
@@ -187,7 +204,7 @@ class DocumentRepository(Repository):
             )
             fact_graph.write(tx, document_id, record.doc_type, extracted)
             self.derive(tx, document_id, extracted)
-            return self.select(tx, "d.document_id = $id", id=document_id)[0]
+            return self.select(tx, BY_ID, id=document_id)[0]
 
     def get(self, name: str, hidden: bool | None = False) -> Row | None:
         """Return one record, restricted to a collection unless ``hidden`` is None."""
@@ -198,7 +215,7 @@ class DocumentRepository(Repository):
         found = self.graph.run(
             """MATCH (d:Document {user: $user, name: $name, hidden: $hidden})
                OPTIONAL MATCH (d)-[:PAGE]->(p:Page) WITH d, p ORDER BY p.number
-               RETURN collect(p.text) AS pages""",
+               WITH d, collect(p.text) AS pages RETURN pages""",
             name=name, hidden=hidden,
         )
         return found[0]["pages"] if found else None
@@ -274,7 +291,7 @@ class DocumentRepository(Repository):
                 if found is None:
                     raise FileNotFoundError(f"Visible document {name!r} was not found.")
                 self.derive(tx, found["id"])
-                return self.select(tx, "d.document_id = $id", id=found["id"])[0]
+                return self.select(tx, BY_ID, id=found["id"])[0]
         except ConstraintError as error:
             raise FileExistsError(f"Document {new_name!r} already exists.") from error
 
@@ -306,7 +323,7 @@ class DocumentRepository(Repository):
                 raise FileNotFoundError(f"Document {name!r} was not found.")
             fact_graph.write(tx, found["id"], found["doc_type"], extracted)
             self.derive(tx, found["id"], extracted)
-            return self.select(tx, "d.document_id = $id", id=found["id"])[0]
+            return self.select(tx, BY_ID, id=found["id"])[0]
 
     def showcase_candidates(self, model: str) -> list[Row]:
         """Visible documents newest first, with ranks and the mean of their passage embeddings.

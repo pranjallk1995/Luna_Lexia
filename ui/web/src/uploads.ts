@@ -57,7 +57,7 @@ export function useUploads() {
       try {
         const metadata = await uploadDocument(storedName(file.name), await readBase64(file), options);
         setResults((current) => [...current, { ...metadata, id }]);
-        client.invalidateQueries({ queryKey: ["documents"] });
+        void client.invalidateQueries({ queryKey: ["documents"] });
       } catch (failure) {
         setFailed((current) => [...current, { id, file, options, message: messageOf(failure, "The upload failed.") }]);
       }

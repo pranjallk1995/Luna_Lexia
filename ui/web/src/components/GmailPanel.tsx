@@ -161,7 +161,7 @@ export function GmailPanel({ settings }: { settings: Settings }) {
   const disconnect = async () => {
     try {
       await gmail.disconnect();
-      client.invalidateQueries({ queryKey: ["gmail-status"] });
+      await client.invalidateQueries({ queryKey: ["gmail-status"] });
     } catch (failure) {
       toast(messageOf(failure, "Could not disconnect Gmail."));
     }

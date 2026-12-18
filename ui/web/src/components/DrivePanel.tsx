@@ -259,7 +259,7 @@ export function DrivePanel({ settings }: { settings: Settings }) {
     try {
       await drive.disconnect();
       client.removeQueries({ queryKey: ["drive-folders"] });
-      client.invalidateQueries({ queryKey: ["drive-status"] });
+      await client.invalidateQueries({ queryKey: ["drive-status"] });
     } catch (failure) {
       toast(messageOf(failure, "Could not disconnect Google Drive."));
     }
