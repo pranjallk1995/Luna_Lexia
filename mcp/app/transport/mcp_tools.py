@@ -652,7 +652,9 @@ class LexiaMCPTools:
             Each item has exactly one source: file (a chat attachment),
             document_url, content_base64, drive_file_id, or gmail_attachment, plus an optional name,
             password, and doc_type. Each file is classified and extracted like
-            upload_document; follow the job with get_import_job. To retry Drive
+            upload_document; follow the job with get_import_job. Photos and scans are
+            typed out by the local model here; to transcribe them yourself, which is more
+            reliable, use upload_document for each. To retry Drive
             files reported as needs_password, pass their drive_file_id with the password;
             for Gmail ones, pass their source_id as gmail_attachment.
             """
@@ -701,6 +703,7 @@ class LexiaMCPTools:
             self.sources,
             self.service.uploads,
         )
+        assistant = self.service.assistant
 
         def upload(
             name: str | None,
@@ -711,7 +714,7 @@ class LexiaMCPTools:
             doc_type=None,
         ) -> dict[str, Any]:
             source = sources.resolve(base64_data, document_url, file.model_dump() if file else None)
-            return visible.upload(name or source.suggested_name, source.data, password, doc_type)
+            return assistant.upload(name or source.suggested_name, source.data, password, doc_type)
 
         def copies(base64_data=None, document_url=None, file=None) -> dict[str, Any]:
             source = sources.resolve(base64_data, document_url, file.model_dump() if file else None)
@@ -754,6 +757,10 @@ class LexiaMCPTools:
             To upload a local file from a shell or code sandbox, use
             create_upload_link instead of Base64.
 
+            A photo or scan is stored as a typed PDF, which you write: the reply is
+            then status "needs_transcription" and nothing is stored yet. Look at it with
+            view_photo_upload, then call finish_photo_upload with what it says.
+
             A protected PDF is stored unlocked. It is tried with password, then
             with the user's saved passwords (those saved for doc_type first): so
             pass doc_type when the user says what it is ("my card statement" ->
@@ -782,6 +789,29 @@ class LexiaMCPTools:
         ) -> dict[str, Any]:
             """Add a small document from Base64. Prefer upload_document for attachments and URLs."""
             return await offload(upload, name, content_base64, None, None, password, doc_type)
+
+        @server.tool()
+        async def view_photo_upload(upload_id: str, page: int = 1) -> list:
+            """Look at a photo or scan you uploaded that waits to be transcribed (status "needs_transcription")."""
+            return [MCPImage(data=await offload(assistant.page, upload_id, page), format="jpeg"), {"page": page}]
+
+        @server.tool()
+        async def finish_photo_upload(upload_id: str, pages: list[str] | None = None) -> dict[str, Any]:
+            """Store a photo or scan you uploaded as a typed PDF, from your transcription of it.
+
+            pages has one Markdown text per page: everything printed or written on it, in
+            reading order. Use # for the letterhead or title, ## for section headings,
+            **Label:** value lines for details (one per line), - bullets, and tables for
+            tabular data. Copy names, numbers, dates, and doses exactly, write [illegible]
+            for what you cannot read, and add nothing of your own. Look at every page with
+            view_photo_upload first. Only if you cannot see images, leave pages out: a local
+            model then transcribes it, less reliably.
+
+            Lexia checks your numbers against its own OCR and reports differences in
+            review_flags: look at the photo again and tell the user about any that remain.
+            The original picture is kept inside the PDF as an attachment.
+            """
+            return await offload(assistant.photos.finish, upload_id, pages)
 
         passwords = self.service.passwords
         if passwords is not None:
@@ -818,7 +848,9 @@ class LexiaMCPTools:
 
             Use this when you can run commands (a shell or code sandbox) and have
             the document as a file: POST its bytes to upload_url, for example with
-            the returned curl_example. The link expires after 15 minutes. With
+            the returned curl_example. The link expires after 15 minutes. If the reply is
+            status "needs_transcription", the file is a photo: view_photo_upload, then
+            finish_photo_upload. With
             replace=true, name must be an existing visible document to overwrite.
             """
             return uploads.create_link(name, replace)
@@ -835,15 +867,13 @@ class LexiaMCPTools:
             """Re-analyze and atomically replace a non-hidden document and its details.
 
             Provide exactly one of file, document_url, or content_base64; the new
-            file must have the same format as the existing file's extension.
+            file must have the same format as the existing file's extension. A photo or
+            scan can replace a PDF: it is then typed out first, as with upload_document.
             """
 
             def replace() -> dict[str, Any]:
                 source = sources.resolve(content_base64, document_url, file.model_dump() if file else None)
-                return {
-                    "status": "replaced",
-                    **visible.ingest_bytes(name, source.data, True, password, doc_type),
-                }
+                return assistant.replace(name, source.data, password, doc_type)
 
             return await offload(replace)
 

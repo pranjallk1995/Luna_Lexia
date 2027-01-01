@@ -98,7 +98,7 @@ DOCUMENT_FIELDS = (
     "name", "document_id", "doc_type", "title", "summary", "tags", "financial_year", "document_date",
     "issuer", "primary_amount", "confidence", "extracted", "extraction_error", "review_flags",
     "file_format", "page_count", "parser", "size_bytes", "content_sha256", "analysis_model", "schema_version",
-    "created_at", "updated_at", "hidden", "favorite", "public_url",
+    "created_at", "updated_at", "hidden", "favorite", "public_url", "source_sha256",
 )
 # Every stored property a row shows; extracted and public_url are added in Python.
 PROJECTION = "d {" + ", ".join(f".{field}" for field in DOCUMENT_FIELDS if field not in ("extracted", "public_url")) + "}"
@@ -246,8 +246,10 @@ class DocumentRepository(Repository):
         return bool(found[0]["hidden"])
 
     def find_by_content(self, content_sha256: str, hidden: bool) -> Row | None:
-        """Return the newest visible or hidden document with identical bytes, if any."""
-        return self.first("d.content_sha256 = $sha AND d.hidden = $hidden", sha=content_sha256, hidden=hidden)
+        """Return the newest visible or hidden document with these bytes, or typed from a photo with them, if any."""
+        return self.first(
+            "(d.content_sha256 = $sha OR d.source_sha256 = $sha) AND d.hidden = $hidden", sha=content_sha256, hidden=hidden
+        )
 
     def find_by_fingerprint(self, fingerprint: str, hidden: bool) -> Row | None:
         """Return the newest visible or hidden document whose text layer has this fingerprint, if any."""

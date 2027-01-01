@@ -62,6 +62,13 @@ class AppConfig:
     # Documents parsed ahead or kept with their rendered page images, for overlapping
     # Docling with the model calls of the document before.
     PREPARED_DOCUMENTS: ClassVar[int] = 4
+    # Photos and scans typed out as documents (services/photos.py): a scanned PDF of more pages is stored as it is.
+    PHOTO_MAX_PAGES: ClassVar[int] = 10
+    PHOTO_IMAGE_EDGE: ClassVar[int] = 2048
+    PHOTO_MAX_CHARS: ClassVar[int] = 20_000
+    # How long, and how many, photos wait in memory for the assistant that uploaded them to transcribe them.
+    PHOTO_WAIT_SECONDS: ClassVar[int] = 60 * 60
+    PHOTO_MAX_WAITING: ClassVar[int] = 8
     # Statement table rows read per model reply; longer tables are read in batches.
     EXTRACTION_ROWS_PER_CALL: ClassVar[int] = 25
     # Below this classification confidence a document is flagged for review.

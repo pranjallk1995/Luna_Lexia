@@ -42,6 +42,7 @@ CONSTRAINTS = (
 )
 INDEXES = (
     "CREATE INDEX document_sha IF NOT EXISTS FOR (d:Document) ON (d.user, d.content_sha256)",
+    "CREATE INDEX document_source IF NOT EXISTS FOR (d:Document) ON (d.user, d.source_sha256)",
     "CREATE INDEX document_fingerprint IF NOT EXISTS FOR (d:Document) ON (d.user, d.text_fingerprint)",
     "CREATE INDEX fact_document IF NOT EXISTS FOR (f:Fact) ON (f.document_id)",
     "CREATE INDEX page_document IF NOT EXISTS FOR (p:Page) ON (p.document_id)",

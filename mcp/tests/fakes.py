@@ -96,7 +96,7 @@ class FakeDocumentRepository:
 
     def find_by_content(self, content_sha256, hidden):
         return next((self.public(row) for row in self.rows.values()
-                     if row["content_sha256"] == content_sha256 and row["hidden"] == hidden), None)
+                     if content_sha256 in (row["content_sha256"], row.get("source_sha256")) and row["hidden"] == hidden), None)
 
     def find_by_fingerprint(self, fingerprint, hidden):
         return next((self.public(row) for row in self.rows.values()
@@ -107,7 +107,7 @@ class FakeDocumentRepository:
             (
                 self.public(row)
                 for row in self.rows.values()
-                if row["content_sha256"] == content_sha256 and not row["hidden"]
+                if content_sha256 in (row["content_sha256"], row.get("source_sha256")) and not row["hidden"]
             ),
             None,
         )

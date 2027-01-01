@@ -229,6 +229,8 @@ class DocumentTests(GraphTestCase):
         self.assertEqual(self.documents.find_by_content("sha-a.pdf", False)["name"], "a.pdf")
         self.assertEqual(self.documents.find_visible_by_content("sha-a.pdf")["name"], "a.pdf")
         self.assertIsNone(self.documents.find_visible_by_content("sha-hidden"))
+        self.documents.upsert(record("typed.pdf", source_sha256="sha-photo"))
+        self.assertEqual(self.documents.find_visible_by_content("sha-photo")["source_sha256"], "sha-photo")
         self.assertEqual(self.documents.find_by_content("sha-hidden", True)["name"], "b.pdf")
         self.assertEqual(self.documents.find_by_fingerprint("text-1", False)["name"], "a.pdf")
         self.assertIsNone(self.documents.find_by_fingerprint("text-1", True))

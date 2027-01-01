@@ -59,12 +59,16 @@ class DocumentPipeline:
             while len(self._prepared) > AppConfig.PREPARED_DOCUMENTS:
                 self._prepared.pop(next(iter(self._prepared)))
 
+    def content(self, data: bytes) -> DocumentContent:
+        """The parsed document: the prefetched one when there is one."""
+        with self._prepared_lock:
+            prepared = self._prepared.pop(hashlib.sha256(data).hexdigest(), None)
+        return prepared.result() if prepared else self.prepare(data)
+
     def run(self, data: bytes, doc_type: str | None = None) -> tuple[DocumentAnalysis, DocumentContent]:
         """Analyze document bytes; ``doc_type`` overrides the classification when known."""
         hint = document_type(doc_type) if doc_type else None
-        with self._prepared_lock:
-            prepared = self._prepared.pop(hashlib.sha256(data).hexdigest(), None)
-        content = prepared.result() if prepared else self.prepare(data)
+        content = self.content(data)
         classification = self.analyzer.classify(data, content, hint)
         kind = hint or document_type(classification.doc_type)
         errors: list[str] = []

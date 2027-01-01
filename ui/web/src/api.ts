@@ -12,6 +12,8 @@ export type DocumentRecord = {
   name: string;
   created_at?: string | null;
   updated_at?: string | null;
+  /** Set when this PDF was typed from a photo or scan, which it carries inside. */
+  source_sha256?: string | null;
   document_date?: string | null;
   title?: string | null;
   summary?: string | null;
@@ -73,6 +75,9 @@ export const fileUrl = (document: DocumentRecord) => `/app/files/${segment(docum
 
 export const downloadUrl = (document: DocumentRecord, fileName: string) =>
   `${fileUrl(document)}&download=${segment(fileName)}`;
+
+export const originalUrl = (document: DocumentRecord, fileName: string) =>
+  `/app/originals/${segment(document.name)}?download=${segment(fileName)}`;
 
 export const uploadDocument = (name: string, contentBase64: string, options: UploadOptions) =>
   post<DocumentRecord>("/api/documents", { name, content_base64: contentBase64, ...options });

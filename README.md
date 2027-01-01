@@ -23,6 +23,9 @@ building a spending analysis through Lexia's tools. Select it for the sharper vi
 - **Bring documents in** from this device, a Google Drive folder, or a Gmail search; password-protected PDFs too.
 - **Reads every page** with [Docling](https://github.com/docling-project/docling) (text, OCR, tables), on the GPU
   when there is one.
+- **Turns photos into documents:** a photo or scan is read with OCR and typed out as a clean text PDF, by the local
+  vision model or by your AI assistant for what it uploads. Numbers the two readings disagree on are flagged, and the
+  original picture stays inside the PDF.
 - **Knows 28 document types** and extracts each one's details, such as pay lines, TDS, transactions, GST, policy
   terms or lab results, into validated schemas.
 - **Checks them:** net pay against gross minus deductions, balances against transactions, totals against lines.

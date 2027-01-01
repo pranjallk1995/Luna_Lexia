@@ -1,7 +1,7 @@
-import { ArrowLeft, ArrowRight, Check, Download, Eye, EyeOff, Heart, ListChecks, Maximize2, Minimize2, Pencil, Plus, RefreshCw, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Download, Eye, EyeOff, Heart, Image as ImageIcon, ListChecks, Maximize2, Minimize2, Pencil, Plus, RefreshCw, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
 
-import { downloadUrl, pageUrl, useDocumentTypes, type DocumentActions, type DocumentRecord, type DocumentType, type Section, type Settings } from "../api";
+import { downloadUrl, originalUrl, pageUrl, useDocumentTypes, type DocumentActions, type DocumentRecord, type DocumentType, type Section, type Settings } from "../api";
 import { displayName, messageOf, normalizedTag, readableName, sizeLabel, splitName, tagSlot, visibleTags } from "../lib";
 import { VALUE_COLUMN, cell, fieldLabel, isListField, itemColumns, tableRows, tableValues, type Row } from "../tables";
 import { useModal } from "./Dialog";
@@ -609,6 +609,16 @@ export function PreviewDialog({ document, position, total, next, section, settin
             <a className="lv-icon-button" href={downloadUrl(document, displayName(document.name))} aria-label="Download" title="Download">
               <Download size={18} />
             </a>
+            {document.source_sha256 && (
+              <a
+                className="lv-icon-button"
+                href={originalUrl(document, displayName(document.name))}
+                aria-label="Download the original photo"
+                title="Download the original photo"
+              >
+                <ImageIcon size={18} />
+              </a>
+            )}
             {section === "view" && (
               <button className="lv-icon-button" type="button" aria-label="Hide" title="Hide" onClick={() => onAction("hide", document)}>
                 <EyeOff size={18} />

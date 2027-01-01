@@ -65,6 +65,7 @@ function DeviceUpload({ uploads, settings }: Omit<Props, "onClose">) {
       >
         <UploadCloud size={26} />
         <span>Drag and drop PDFs, photos of documents, or Word and Excel files, or click to choose</span>
+        <small>Photos and scans are typed out as a text PDF, with the original kept inside it.</small>
         <small>{settings.upload_types.join(", ").toUpperCase()}</small>
         <input
           type="file"

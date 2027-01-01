@@ -52,6 +52,7 @@ class DocumentPayloadDecoder:
     """
 
     FORMAT_EXTENSIONS = {"PDF": ".pdf", "JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
+    IMAGE_FORMATS = ("PNG", "JPEG", "WEBP")
     OFFICE_EXTENSIONS = {".docx": "DOCX", ".doc": "DOC", ".xlsx": "XLSX", ".xls": "XLS"}
     OFFICE_MESSAGE = "Word and Excel files are not supported on this server."
     PROTECTED_OFFICE_MESSAGE = (

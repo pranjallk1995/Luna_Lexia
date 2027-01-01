@@ -45,6 +45,23 @@ def render_page(path: Path, index: int, max_edge: int) -> Image.Image:
     return image
 
 
+def original_picture(path: Path) -> tuple[str, bytes] | None:
+    """The photo or scan a typed PDF was made from, attached by the backend as ``original.<format>``."""
+    if path.suffix.lower() != ".pdf":
+        return None
+    with PDFIUM_LOCK:
+        document = pdfium.PdfDocument(path)
+        try:
+            for index in range(document.count_attachments()):
+                attachment = document.get_attachment(index)
+                name = attachment.get_name()
+                if name.rpartition(".")[0] == "original":
+                    return name, bytes(attachment.get_data())
+        finally:
+            document.close()
+    return None
+
+
 class DocumentFiles:
     """Pair backend metadata with the vault's files, and render pictures of them once."""
 

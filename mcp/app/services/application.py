@@ -37,6 +37,8 @@ from app.services.passwords import opened_with
 from app.services.documents import DocumentPayloadDecoder, PreviewRenderer
 from app.services.pipeline import DocumentPipeline
 from app.services.reanalysis import Reanalysis
+from app.services.photos import NumberCheck, PhotoConverter, PhotoUploads
+from app.integrations.typesetting import original_of
 from app.services.downloads import DownloadStore, DownloadTicket
 from app.services.uploads import UploadLinkStore
 
@@ -182,9 +184,24 @@ class DocumentIndexer:
         """Analyze bytes; return the analysis and the pages it was read from."""
         return self.pipeline.run(data, doc_type)
 
+    def photo_flags(self, name: str, data: bytes) -> list[str]:
+        """The stored document's open photo checks, which reading the same file again does not settle."""
+        existing = self.documents.get(name, hidden=None)
+        if existing is None or existing["content_sha256"] != hashlib.sha256(data).hexdigest():
+            return []
+        return [flag for flag in existing["review_flags"] or [] if flag.startswith(NumberCheck.PREFIX)]
+
     def store(
-        self, name: str, data: bytes, analysis: DocumentAnalysis, content: DocumentContent, hidden: bool = False
+        self, name: str, data: bytes, analysis: DocumentAnalysis, content: DocumentContent, hidden: bool = False,
+        photo_flags: list[str] | None = None,
     ) -> Row:
+        """Save an analysis; ``photo_flags`` is what to check in a document just typed from a photo."""
+        original = original_of(data)
+        if photo_flags is None:
+            photo_flags = self.photo_flags(name, data) if original else []
+        tags = list(analysis.tags)
+        if photo_flags:
+            tags = self.pipeline.rules.with_review_tag(tags, photo_flags)
         record = DocumentRecord(
             name=name,
             size_bytes=len(data),
@@ -194,11 +211,11 @@ class DocumentIndexer:
             doc_type=analysis.doc_type,
             title=analysis.title,
             summary=analysis.summary,
-            tags=list(analysis.tags),
+            tags=tags,
             confidence=analysis.confidence,
             extracted=analysis.extracted,
             extraction_error=analysis.extraction_error,
-            review_flags=list(analysis.review_flags),
+            review_flags=[*analysis.review_flags, *photo_flags],
             financial_year=analysis.facts.financial_year,
             document_date=analysis.facts.document_date,
             issuer=analysis.facts.issuer,
@@ -209,6 +226,7 @@ class DocumentIndexer:
             schema_version=SCHEMA_VERSION,
             hidden=hidden,
             text_fingerprint=text_fingerprint(data),
+            source_sha256=hashlib.sha256(original[1]).hexdigest() if original else None,
         )
         stored = self.documents.upsert(record)
         if self.lab_tests is not None and analysis.doc_type == "health_report":
@@ -489,6 +507,8 @@ class VisibleDocumentService(DocumentCollectionService):
         super().__init__(storage, documents, rules, indexer)
         self.decoder = decoder
         self.max_fetch_documents = max_fetch_documents
+        # Set by the composition root: types photos and scans out as documents; without it they are stored as they are.
+        self.photos: PhotoConverter | None = None
 
     def ingest(
         self,
@@ -511,17 +531,46 @@ class VisibleDocumentService(DocumentCollectionService):
         password: str | None = None,
         doc_type: str | None = None,
         hidden: bool = False,
+        transcription: list[str] | None = None,
     ) -> Row:
         """Create or replace a document and persist its analysis; ``hidden`` puts a new one among the hidden ones.
 
         A password-protected PDF is stored unlocked so it can be re-read later,
         and a Word or Excel file is stored as a PDF under ``name`` with ``.pdf``.
+        So is a photo or scan, typed out from its ``transcription`` (one text per
+        page) or, without one, by the local model (services/photos.py).
         """
         name = self.decoder.stored_name(name)
-        path = self.storage.path(name)
+        self.storage.path(name)
         if doc_type:
             document_type(doc_type)
-        data = self.decoder.prepare(name, data, password, doc_type)
+        detected = self.decoder.detect_format(data)
+        is_image = detected in self.decoder.IMAGE_FORMATS
+        # An image stored before photos were typed out is replaced by an image.
+        types_photos = self.photos is not None and not (replace and Path(name).suffix.lower() != ".pdf")
+        image_name = name
+        if types_photos and is_image and Path(name).suffix.lower() == ".pdf":
+            image_name = str(Path(name).with_suffix(self.decoder.FORMAT_EXTENSIONS[detected]))
+        data = self.decoder.prepare(image_name, data, password, doc_type)
+        flags = None
+        if types_photos and self.photos.is_photo(data, detected if is_image else "PDF"):
+            pdf_name = str(Path(name).with_suffix(".pdf"))
+            self.check_target(pdf_name, replace)
+            typed = self.photos.typed(data, detected if is_image else "PDF", transcription)
+            if typed is not None:
+                name, data, flags = pdf_name, typed.pdf, typed.review_flags
+            elif replace and is_image:
+                raise ValueError("No text could be read in this photo, so it cannot replace a PDF.")
+            elif name != image_name:
+                name = self.storage.available_name(image_name)
+        path = self.check_target(name, replace)
+        analysis, content = self.indexer.analyze(data, doc_type)
+        with self.storage.writing(path, data):
+            return self.indexer.store(name, data, analysis, content, hidden=hidden, photo_flags=flags)
+
+    def check_target(self, name: str, replace: bool) -> Path:
+        """The path to write ``name`` to; refuses a taken name, or when replacing, a missing or hidden one."""
+        path = self.storage.path(name)
         exists = path.is_file()
         if replace and not exists:
             raise FileNotFoundError(f"Document {name!r} was not found.")
@@ -529,9 +578,20 @@ class VisibleDocumentService(DocumentCollectionService):
             raise PermissionError(self.WRONG_COLLECTION_MESSAGE)
         if not replace and exists:
             raise FileExistsError(f"Document {name!r} already exists; use replace_document.")
-        analysis, content = self.indexer.analyze(data, doc_type)
-        with self.storage.writing(path, data):
-            return self.indexer.store(name, data, analysis, content, hidden=hidden)
+        return path
+
+    def photo_format(self, data: bytes, password: str | None = None, doc_type: str | None = None) -> tuple[bytes, str] | None:
+        """The bytes (unlocked) and format of a photo or scan that will be typed out; None for any other document."""
+        detected = self.decoder.detect_format(data)
+        if self.photos is None or detected not in ("PDF", *self.decoder.IMAGE_FORMATS):
+            return None
+        if detected == "PDF":
+            data = self.decoder.unlock(data, password, doc_type)
+        return (data, detected) if self.photos.is_photo(data, detected) else None
+
+    def stored_format(self, detected: str) -> str:
+        """The format a file is stored in: a photo becomes a PDF."""
+        return "PDF" if self.photos is not None and detected in self.decoder.IMAGE_FORMATS else detected
 
     def same_documents(self, data: bytes, hidden: bool = False) -> list[dict[str, Any]]:
         """Stored visible (or hidden) documents that are this one: the same file, or the same PDF saved again."""
@@ -567,7 +627,7 @@ class VisibleDocumentService(DocumentCollectionService):
             stored = self.upload(requested_name, data)
             return {"status": stored["status"], **self._copy_fields(stored, False), "summary": stored.get("summary")}
         data, detected = self.decoder.convert(data, self.decoder.detect_format(data))
-        name = self.storage.available_name(self.decoder.name_for(requested_name, detected))
+        name = self.storage.available_name(self.decoder.name_for(requested_name, self.stored_format(detected)))
         stored = self.ingest_bytes(name, data, hidden=True)
         return {"status": "created", **self._copy_fields(stored, True), "summary": stored.get("summary")}
 
@@ -577,6 +637,7 @@ class VisibleDocumentService(DocumentCollectionService):
         data: bytes,
         password: str | None = None,
         doc_type: str | None = None,
+        transcription: list[str] | None = None,
     ) -> dict[str, Any]:
         """Add chat-supplied bytes, adapting the name instead of rejecting it.
 
@@ -598,9 +659,10 @@ class VisibleDocumentService(DocumentCollectionService):
                 **duplicate,
                 **unlocked,
             }
-        name = self.storage.available_name(self.decoder.name_for(requested_name, detected))
-        result = {"status": "created", **self.ingest_bytes(name, data, doc_type=doc_type), **unlocked}
-        if requested_name and name != requested_name:
+        name = self.storage.available_name(self.decoder.name_for(requested_name, self.stored_format(detected)))
+        stored = self.ingest_bytes(name, data, doc_type=doc_type, transcription=transcription)
+        result = {"status": "created", **stored, **unlocked}
+        if requested_name and stored["name"] != requested_name:
             result["requested_name"] = requested_name
         return result
 
@@ -889,6 +951,44 @@ class DocumentDownloadService:
         return self.store.resolve(token), self.store.archive_path(token)
 
 
+class AssistantUploadService:
+    """Uploads from AI assistants: photos and scans wait for the assistant to transcribe them, the rest is stored."""
+
+    def __init__(self, visible: VisibleDocumentService, photos: PhotoUploads) -> None:
+        self.visible = visible
+        self.photos = photos
+
+    def upload(self, name: str | None, data: bytes, password: str | None = None, doc_type: str | None = None) -> dict[str, Any]:
+        if doc_type:
+            document_type(doc_type)
+        photo = self.visible.photo_format(data, password, doc_type)
+        # A photo already stored is answered as the duplicate it is, before anyone transcribes it again.
+        if photo is None or self.visible.documents.find_visible_by_content(hashlib.sha256(photo[0]).hexdigest()):
+            return self.visible.upload(name, data, password, doc_type)
+        return self.hold(photo, lambda pages: self.visible.upload(name, photo[0], doc_type=doc_type, transcription=pages))
+
+    def replace(self, name: str, data: bytes, password: str | None = None, doc_type: str | None = None) -> dict[str, Any]:
+        self.visible.path(name)
+        if doc_type:
+            document_type(doc_type)
+
+        def store(content: bytes, password: str | None = None, pages: list[str] | None = None) -> dict[str, Any]:
+            stored = self.visible.ingest_bytes(name, content, True, password, doc_type, transcription=pages)
+            return {"status": "replaced", **stored}
+
+        photo = self.visible.photo_format(data, password, doc_type) if Path(name).suffix.lower() == ".pdf" else None
+        return self.hold(photo, lambda pages: store(photo[0], pages=pages)) if photo else store(data, password)
+
+    def hold(self, photo: tuple[bytes, str], store: Callable[[list[str] | None], dict[str, Any]]) -> dict[str, Any]:
+        return self.photos.hold(*photo, self.visible.photos.reader.page_count(photo[0]), store)
+
+    def page(self, upload_id: str, number: int) -> bytes:
+        """One page of a waiting photo as a JPEG, large enough to read small print."""
+        reader = self.visible.photos.reader
+        data = self.photos.get(upload_id).data
+        return reader.jpeg(reader.render_page(data, number - 1, AppConfig.PHOTO_IMAGE_EDGE), 88)
+
+
 class UploadLinkService:
     """Let HTTP-capable clients upload file bytes instead of Base64 tool arguments.
 
@@ -904,8 +1004,10 @@ class UploadLinkService:
         store: UploadLinkStore,
         urls: PublicURLService,
         max_bytes: int,
+        assistant: AssistantUploadService,
     ) -> None:
         self.visible = visible
+        self.assistant = assistant
         self.store = store
         self.urls = urls
         self.max_bytes = max_bytes
@@ -939,11 +1041,8 @@ class UploadLinkService:
         with tenancy.acting_as(ticket.user):
             try:
                 if ticket.replace:
-                    return {
-                        "status": "replaced",
-                        **self.visible.ingest_bytes(ticket.name, data, replace=True, password=password),
-                    }
-                return self.visible.upload(ticket.name or file_name, data, password)
+                    return self.assistant.replace(ticket.name, data, password)
+                return self.assistant.upload(ticket.name or file_name, data, password)
             except BaseException:
                 self.store.release(ticket)
                 raise
@@ -1030,6 +1129,7 @@ class LexiaService:
         uploads: UploadLinkService,
         previews: DocumentPreviewService,
         max_read_chars: int,
+        assistant: AssistantUploadService,
     ) -> None:
         self.visible = visible
         self.hidden = hidden
@@ -1038,6 +1138,7 @@ class LexiaService:
         self.urls = urls
         self.downloads = downloads
         self.uploads = uploads
+        self.assistant = assistant
         self.previews = previews
         self.max_read_chars = max_read_chars
         # Google Drive and bulk imports; set by the composition root, absent in plain setups.
@@ -1084,8 +1185,10 @@ class LexiaService:
             DocumentPayloadDecoder(config.allowed_formats, config.max_document_bytes, OfficeConverter()),
             config.max_fetch_documents,
         )
+        assistant = AssistantUploadService(visible, PhotoUploads(config.PHOTO_WAIT_SECONDS, config.PHOTO_MAX_WAITING))
         return cls(
             visible=visible,
+            assistant=assistant,
             hidden=HiddenDocumentService(storage, documents, rules, indexer),
             search=SearchService(documents, rules, config.search_limit_max),
             indexer=indexer,
@@ -1102,7 +1205,7 @@ class LexiaService:
                 config.max_archive_bytes,
             ),
             uploads=UploadLinkService(
-                visible, UploadLinkStore(config.upload_ttl_seconds), urls, config.max_document_bytes
+                visible, UploadLinkStore(config.upload_ttl_seconds), urls, config.max_document_bytes, assistant
             ),
             previews=DocumentPreviewService(
                 visible, PreviewRenderer(reader, config.display_max_edge), config.max_fetch_documents

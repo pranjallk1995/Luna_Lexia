@@ -92,6 +92,8 @@ class DocumentRecord:
     hidden: bool = False
     # Its text layer's fingerprint, to tell the same PDF saved again (core/copies.py); None without text.
     text_fingerprint: str | None = None
+    # The photo or scan this PDF was typed from (services/photos.py), to recognise it again; None for other files.
+    source_sha256: str | None = None
 
 
 @dataclass(frozen=True)

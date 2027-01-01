@@ -18,15 +18,18 @@ from app.data.repositories import (
 from app.integrations.drive import DriveOAuth
 from app.integrations.gmail import GmailOAuth
 from app.integrations.embeddings import OllamaEmbedder
-from app.integrations.extraction import DocumentAnalyzer, LabTestExplainer, PasswordFinder
+from app.integrations.extraction import DocumentAnalyzer, LabTestExplainer, PasswordFinder, PhotoTranscriber
 from app.integrations.ollama import OllamaChat
+from app.integrations.office import OfficeConverter
 from app.integrations.parsing import IdleDoclingParser
 from app.integrations.remote import DocumentSourceResolver
+from app.integrations.typesetting import Typesetter
 from app.services.application import LexiaService
 from app.services.documents import DocumentReader
 from app.services.imports import FileImporter, ImportJobs, ImportService
 from app.services.lab_tests import LabTestService
 from app.services.passwords import SavedPasswords
+from app.services.photos import PhotoConverter
 from app.services.semantic import Chunker, SemanticIndex
 from app.services.showcase import ShowcaseSorter
 from app.transport.branding import ServerBranding
@@ -56,6 +59,13 @@ class LunaLexiaApplication:
                     config.page_images_with_text,
                 ),
             )
+        # Photos and scans are stored as typed documents; the local model transcribes those no assistant does.
+        self.service.visible.photos = PhotoConverter(
+            reader,
+            self.service.indexer.pipeline.content,
+            Typesetter(OfficeConverter()),
+            PhotoTranscriber(OllamaChat(config.ollama_url, config.document_model, config.context_tokens)),
+        )
         # Public links are served by this backend, so a new person's start at its address.
         self.graph.tenants.after_create = lambda: self.service.urls.seed(config.mcp_public_url or config.public_base_url)
         sources = DocumentSourceResolver(

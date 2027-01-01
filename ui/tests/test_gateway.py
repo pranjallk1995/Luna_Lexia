@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 import httpx
+import pypdfium2 as pdfium
 from PIL import Image
 from starlette.testclient import TestClient
 
@@ -130,6 +131,18 @@ class FileTests(GatewayTestCase):
         self.assertEqual(self.client.get("/app/pages/doc.pdf/9").status_code, 404)
         self.assertEqual(self.client.get("/app/pages/a.png/1").status_code, 404)
         self.assertEqual(self.client.get("/app/pages/doc.pdf/0?size=huge").status_code, 400)
+
+    def test_a_typed_document_gives_back_its_photo(self):
+        document = pdfium.PdfDocument.new()
+        document.new_page(100, 100)
+        document.new_attachment("original.png").set_data(b"the photo")
+        document.save(self.document_dir / "typed.pdf")
+        self.sign_in()
+        response = self.client.get("/app/originals/typed.pdf?download=slip.pdf")
+        self.assertEqual((response.status_code, response.content), (200, b"the photo"))
+        self.assertIn("slip_photo.png", response.headers["content-disposition"])
+        for name in ("doc.pdf", "a.png", "missing.pdf"):
+            self.assertEqual(self.client.get(f"/app/originals/{name}").status_code, 404)
 
     def test_download_keeps_the_display_name_and_refuses_other_files(self):
         (self.document_dir / "secret.txt").write_text("x")

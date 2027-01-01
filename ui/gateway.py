@@ -11,6 +11,7 @@ import re
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any
+from pathlib import Path
 from urllib.parse import quote
 
 import anyio
@@ -26,7 +27,7 @@ from starlette.staticfiles import StaticFiles
 
 from config import SSOConfig, UIConfig
 from hidden_pin import LOCKED, HiddenPin
-from documents import DocumentFiles
+from documents import DocumentFiles, original_picture
 from sso import CURRENT_USER, LunaSingleSignOn, send_user, signed_in_user
 
 DOCUMENT_NOT_FOUND = "Document not found."
@@ -214,6 +215,20 @@ class UIGateway:
         download = request.query_params.get("download")
         serve = partial(FileResponse, path, headers={"Cache-Control": UIConfig.IMMUTABLE_CACHE_CONTROL})
         return serve(filename=download) if download else serve()
+
+    async def original(self, request: Request) -> Response:
+        """The photo or scan a typed PDF was made from, as a download."""
+        try:
+            path = self.files.path(request.path_params["name"])
+            found = await anyio.to_thread.run_sync(original_picture, path)
+        except UNREADABLE:
+            found = None
+        if found is None:
+            return JSONResponse({"error": "This document has no original photo."}, status_code=404)
+        name, data = found
+        filename = quote(f"{Path(request.query_params.get('download') or path.stem).stem}_photo{Path(name).suffix}")
+        headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{filename}", "Cache-Control": "private, no-cache"}
+        return Response(data, media_type="application/octet-stream", headers=headers)
 
     # Hidden items
 
@@ -407,6 +422,7 @@ class UIGateway:
                 Route("/app/thumbnails/{name}", self.protected(self.guarded(self.thumbnail))),
                 Route("/app/pages/{name}/{index:int}", self.protected(self.guarded(self.page))),
                 Route("/app/files/{name}", self.protected(self.guarded(self.file))),
+                Route("/app/originals/{name}", self.protected(self.guarded(self.original))),
                 Route("/api/{path:path}", self.protected(self.proxy), methods=["POST", "DELETE", "GET"]),
                 Mount("/", StaticApp(directory=UIConfig.STATIC_DIR, html=True, check_dir=False)),
             ]
